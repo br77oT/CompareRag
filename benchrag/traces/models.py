@@ -36,3 +36,10 @@ class Trace(BaseModel):
     # ``"<provider>:<model>"`` (e.g. ``"ollama:qwen2.5:7b-instruct"``).
     # Empty for rows written before slice 05.
     generator: str = ""
+    # Slice 08: total USD cost for this query (embed_query + generate
+    # tokens converted via the static price table). 0 for local-only
+    # pipelines. ``prices_as_of`` is the date stamp on the price table
+    # at the time this Trace was written; the React Trace page renders
+    # it as the "prices as of <date>" disclaimer.
+    cost_usd: float = 0.0
+    prices_as_of: str = ""

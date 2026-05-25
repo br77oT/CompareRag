@@ -22,11 +22,30 @@ class EmbeddingError(RuntimeError):
     """Top-level embedder failure (HTTP, parse, missing key)."""
 
 
+@dataclass(frozen=True)
+class EmbedResult:
+    """Vectors + token usage from a single ``embed_with_usage`` call.
+
+    Slice 08 introduces this so the cost calculator can convert cloud
+    embedder usage to dollars at the call boundary. Local backends
+    (BGE) report ``prompt_tokens = 0`` — the cost calculator treats
+    local providers as free regardless.
+    """
+
+    vectors: list[list[float]]
+    prompt_tokens: int = 0
+
+
 class Embedder(Protocol):
     """Strategy interface for text -> vector embeddings.
 
     Each implementation exposes a stable ``embedder_id`` (the dropdown key)
     and a fixed ``dimension`` so callers can preflight the Qdrant collection.
+
+    Two embed methods: ``embed`` returns just the vector list (the
+    slice-06 contract); ``embed_with_usage`` returns the same vectors
+    plus the prompt-token count from the provider's billing field
+    (slice 08).
     """
 
     embedder_id: str
@@ -35,6 +54,8 @@ class Embedder(Protocol):
     def dimension(self) -> int: ...
 
     def embed(self, texts: list[str]) -> list[list[float]]: ...
+
+    def embed_with_usage(self, texts: list[str]) -> EmbedResult: ...
 
 
 @dataclass(frozen=True)

@@ -25,6 +25,7 @@ import pytest
 
 from benchrag.embedding import bge as bge_module
 from benchrag.embedding.base import (
+    EmbedResult,
     EmbeddingError,
     parse_embedder_id,
 )
@@ -281,3 +282,72 @@ def test_registry_build_rejects_unknown_provider():
     reg = EmbedderRegistry(env={})
     with pytest.raises(ValueError):
         reg.build("vertex:textembedding-gecko")
+
+
+# ---------------------------------------------------------------- token counts
+
+
+def test_bge_embed_with_usage_reports_zero_tokens(monkeypatch):
+    """Local backends are free; we report 0 tokens so the cost
+    calculator naturally returns $0 even if the price table is wrong."""
+    fake = _FakeStModel(dim=3)
+    monkeypatch.setattr(bge_module, "_load_bge_model", lambda name: fake)
+    emb = BGEEmbedder(model_name="BAAI/bge-small-en-v1.5")
+    result = emb.embed_with_usage(["hello", "world"])
+    assert isinstance(result, EmbedResult)
+    assert len(result.vectors) == 2
+    assert result.prompt_tokens == 0
+
+
+def test_openai_embed_with_usage_pulls_token_count_from_usage_field():
+    """OpenAI's response includes ``usage.prompt_tokens`` — slice 08
+    requires we capture this for the cost calculator."""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json=_openai_embedding_payload(dim=1536, n=2, model="text-embedding-3-small"),
+        )
+
+    emb = OpenAIEmbedder(
+        model="text-embedding-3-small",
+        api_key="sk-test",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    result = emb.embed_with_usage(["hello", "world"])
+    assert isinstance(result, EmbedResult)
+    assert len(result.vectors) == 2
+    # _openai_embedding_payload sets prompt_tokens = 3 * n.
+    assert result.prompt_tokens == 6
+
+
+def test_cohere_embed_with_usage_pulls_token_count_from_meta_billed_units():
+    """Cohere's response includes ``meta.billed_units.input_tokens``."""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        payload = _cohere_embedding_payload(dim=1024, n=2)
+        payload["meta"]["billed_units"] = {"input_tokens": 9}
+        return httpx.Response(200, json=payload)
+
+    emb = CohereEmbedder(
+        model="embed-english-v3.0",
+        api_key="co-test",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    result = emb.embed_with_usage(["a", "b"])
+    assert isinstance(result, EmbedResult)
+    assert len(result.vectors) == 2
+    assert result.prompt_tokens == 9
+
+
+def test_embed_returns_just_vectors_for_back_compat(monkeypatch):
+    """``embed(texts)`` is the slice-06 contract and must keep returning
+    only the vector list so existing ingestion + dense-retrieval call
+    sites don't need to change."""
+    fake = _FakeStModel(dim=3)
+    monkeypatch.setattr(bge_module, "_load_bge_model", lambda name: fake)
+    emb = BGEEmbedder(model_name="BAAI/bge-small-en-v1.5")
+    vectors = emb.embed(["hi"])
+    assert isinstance(vectors, list)
+    assert isinstance(vectors[0], list)
+    assert isinstance(vectors[0][0], float)

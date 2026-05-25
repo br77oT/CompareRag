@@ -45,6 +45,13 @@ class FakeEmbedder:
         # Deterministic, non-normalized — just enough shape for routing.
         return [[float(len(t)), 0.0, 0.0, 0.0] for t in texts]
 
+    def embed_with_usage(self, texts):
+        # Slice 08: usage propagation. ``prompt_tokens=0`` matches the
+        # default ``bge`` (local) embedder behaviour.
+        from benchrag.embedding.base import EmbedResult
+
+        return EmbedResult(vectors=self.embed(texts), prompt_tokens=0)
+
 
 @pytest.fixture
 def db(monkeypatch) -> sqlite3.Connection:
@@ -225,6 +232,11 @@ def test_query_writes_trace_with_per_substage_timings(db, monkeypatch, tmp_path)
     # Slice 05: Trace records the generator variant used; default is the
     # local Ollama model from settings.
     assert trace["generator"].startswith("ollama:")
+    # Slice 08: a local-only pipeline (bge + ollama) costs $0. The
+    # ``prices_as_of`` field is still populated so the UI can render
+    # the disclaimer for any Trace, not just cloud ones.
+    assert trace["cost_usd"] == 0.0
+    assert "prices_as_of" in trace
 
 
 def test_query_with_bm25_retriever_uses_sparse_search_and_records_provenance(
@@ -408,6 +420,10 @@ def test_query_with_cloud_generator_routes_through_provider_registry(db, monkeyp
     assert trace["generator"] == "openai:gpt-4o-mini"
     assert trace["prompt_tokens"] == 12
     assert trace["completion_tokens"] == 3
+    # Slice 08: cloud generator -> cost > 0 with the "prices as of" date
+    # from the checked-in table. The bge embedder contributes $0 here.
+    assert trace["cost_usd"] > 0
+    assert trace["prices_as_of"]
 
 
 def test_query_with_unknown_generator_returns_400(db, monkeypatch, tmp_path):

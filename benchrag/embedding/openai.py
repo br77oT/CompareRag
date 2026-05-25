@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import httpx
 
-from benchrag.embedding.base import EmbeddingError
+from benchrag.embedding.base import EmbedResult, EmbeddingError
 
 OPENAI_DEFAULT_BASE_URL = "https://api.openai.com"
 
@@ -59,8 +59,11 @@ class OpenAIEmbedder:
         return self._client if self._client is not None else httpx
 
     def embed(self, texts: list[str]) -> list[list[float]]:
+        return self.embed_with_usage(texts).vectors
+
+    def embed_with_usage(self, texts: list[str]) -> EmbedResult:
         if not texts:
-            return []
+            return EmbedResult(vectors=[], prompt_tokens=0)
         url = f"{self.base_url}/v1/embeddings"
         payload = {"model": self.model, "input": texts}
         headers = {"Authorization": f"Bearer {self.api_key}"}
@@ -76,8 +79,11 @@ class OpenAIEmbedder:
             raise OpenAIEmbeddingError(f"openai {resp.status_code}: {resp.text}")
         try:
             data = resp.json()
-            return [row["embedding"] for row in data["data"]]
+            vectors = [row["embedding"] for row in data["data"]]
         except (KeyError, TypeError, ValueError) as exc:
             raise OpenAIEmbeddingError(
                 f"malformed OpenAI embeddings response: {exc}"
             ) from exc
+        usage = data.get("usage") or {}
+        prompt_tokens = int(usage.get("prompt_tokens") or 0)
+        return EmbedResult(vectors=vectors, prompt_tokens=prompt_tokens)

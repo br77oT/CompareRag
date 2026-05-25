@@ -28,17 +28,20 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from benchrag.chunking import ChunkerRegistry
+from benchrag.cost import compute_cost_usd, default_price_table
 from benchrag.datasets.service import (
     DatasetNotFoundError,
     get_dataset,
 )
 from benchrag.embedding import Embedder, EmbedderRegistry, EmbeddingError
+from benchrag.embedding.base import parse_embedder_id
 from benchrag.generation import (
     GenerationError,
     OllamaGenerationError,
     ProviderRegistry,
     chat,
 )
+from benchrag.generation.base import parse_generator_id
 from benchrag.ingestion.document_processor import parse_pdf
 from benchrag.ingestion.runs import (
     collection_name_for_config,
@@ -433,6 +436,14 @@ def query(dataset_id: int, req: QueryRequest) -> QueryResponse:
     tracer.completion_tokens = out["completion_tokens"]
     tracer.answer = out["answer"]
 
+    cost_usd, prices_as_of = _query_cost(
+        embedder_id=embedder_id,
+        embedder_prompt_tokens=result.prompt_tokens,
+        generator_id=out["generator_id"],
+        generator_prompt_tokens=out["prompt_tokens"],
+        generator_completion_tokens=out["completion_tokens"],
+    )
+
     trace = save_trace(
         connect(),
         dataset_id=dataset_id,
@@ -444,6 +455,8 @@ def query(dataset_id: int, req: QueryRequest) -> QueryResponse:
         answer=tracer.answer,
         retriever=result.retriever,
         generator=out["generator_id"],
+        cost_usd=cost_usd,
+        prices_as_of=prices_as_of,
     )
 
     return QueryResponse(
@@ -462,6 +475,47 @@ def query(dataset_id: int, req: QueryRequest) -> QueryResponse:
         retriever=result.retriever,
         generator=out["generator_id"],
     )
+
+
+def _query_cost(
+    *,
+    embedder_id: str,
+    embedder_prompt_tokens: int,
+    generator_id: str,
+    generator_prompt_tokens: int,
+    generator_completion_tokens: int,
+) -> tuple[float, str]:
+    """Convert per-call token counts to USD using the checked-in price table.
+
+    Sums the embedder (query-side) + generator costs. Local backends
+    contribute $0. ``prices_as_of`` is the date stamp on the table at
+    save time — recorded on the Trace so the UI's disclaimer keeps
+    matching the row even after the table is updated.
+    """
+    table = default_price_table()
+    try:
+        emb_provider, emb_model = parse_embedder_id(embedder_id)
+    except ValueError:
+        emb_provider, emb_model = "", ""
+    try:
+        gen_provider, gen_model = parse_generator_id(generator_id)
+    except ValueError:
+        gen_provider, gen_model = "", ""
+    embed_cost = compute_cost_usd(
+        table,
+        provider=emb_provider,
+        model=emb_model,
+        input_tokens=embedder_prompt_tokens,
+        output_tokens=0,
+    )
+    gen_cost = compute_cost_usd(
+        table,
+        provider=gen_provider,
+        model=gen_model,
+        input_tokens=generator_prompt_tokens,
+        output_tokens=generator_completion_tokens,
+    )
+    return embed_cost + gen_cost, table.dated_as_of
 
 
 def _generate(generator_id: str, messages: list[dict]) -> dict:

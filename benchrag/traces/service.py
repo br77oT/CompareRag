@@ -26,6 +26,8 @@ def save_trace(
     answer: str,
     retriever: str = "dense",
     generator: str = "",
+    cost_usd: float = 0.0,
+    prices_as_of: str = "",
 ) -> Trace:
     now = time.time()
     with conn:
@@ -34,8 +36,9 @@ def save_trace(
             INSERT INTO traces(
                 dataset_id, stages, retrieval_results,
                 prompt, prompt_tokens, completion_tokens,
-                answer, created_at, retriever, generator
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                answer, created_at, retriever, generator,
+                cost_usd, prices_as_of
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 dataset_id,
@@ -48,6 +51,8 @@ def save_trace(
                 now,
                 retriever,
                 generator,
+                cost_usd,
+                prices_as_of,
             ),
         )
     return Trace(
@@ -62,6 +67,8 @@ def save_trace(
         created_at=now,
         retriever=retriever,
         generator=generator,
+        cost_usd=cost_usd,
+        prices_as_of=prices_as_of,
     )
 
 
@@ -70,7 +77,8 @@ def get_trace(conn: sqlite3.Connection, trace_id: int) -> Trace:
         """
         SELECT id, dataset_id, stages, retrieval_results,
                prompt, prompt_tokens, completion_tokens,
-               answer, created_at, retriever, generator
+               answer, created_at, retriever, generator,
+               cost_usd, prices_as_of
         FROM traces WHERE id = ?
         """,
         (trace_id,),
@@ -89,4 +97,6 @@ def get_trace(conn: sqlite3.Connection, trace_id: int) -> Trace:
         created_at=row["created_at"],
         retriever=row["retriever"],
         generator=row["generator"],
+        cost_usd=row["cost_usd"],
+        prices_as_of=row["prices_as_of"],
     )

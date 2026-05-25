@@ -53,4 +53,5 @@ class HybridRetriever:
             retriever=self.name,
             hits=[hit_from_payload(h) for h in fused],
             timings=timings,
+            prompt_tokens=dense_result.prompt_tokens,
         )

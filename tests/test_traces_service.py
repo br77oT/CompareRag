@@ -83,3 +83,22 @@ def test_get_trace_returns_the_saved_row(conn):
 def test_get_trace_raises_when_missing(conn):
     with pytest.raises(TraceNotFoundError):
         get_trace(conn, 9999)
+
+
+def test_save_trace_persists_cost_and_prices_as_of(conn):
+    """Slice 08: ``cost_usd`` + ``prices_as_of`` round-trip via save/get."""
+    saved = save_trace(
+        conn,
+        dataset_id=1,
+        stages=_sample_stages(),
+        retrieval_results=_sample_retrieval(),
+        prompt="p",
+        prompt_tokens=1,
+        completion_tokens=2,
+        answer="a",
+        cost_usd=0.0123,
+        prices_as_of="2026-05-01",
+    )
+    got = get_trace(conn, saved.id)
+    assert got.cost_usd == pytest.approx(0.0123)
+    assert got.prices_as_of == "2026-05-01"

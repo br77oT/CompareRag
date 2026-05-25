@@ -17,8 +17,13 @@ node_modules/
 dist/
 .vite/
 
-# Data — corpora, eval sets, sqlite (per PRD)
-data/
+# Data — corpora, eval sets, sqlite (per PRD).
+# ``data/prices.json`` is the slice-08 checked-in price table; everything
+# else under ``data/`` (corpora, sqlite, eval sets) stays local. Git
+# treats a negation on a file inside an ignored directory as a no-op, so
+# we have to ignore the directory's *contents* (``data/*``) rather than
+# the directory itself, then negate the price table.
+data/*
 !data/prices.json
 
 # Runtime

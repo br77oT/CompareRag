@@ -7,6 +7,7 @@ concrete instances.
 """
 
 from benchrag.embedding.base import (
+    EmbedResult,
     Embedder,
     EmbedderEntry,
     EmbeddingError,
@@ -21,6 +22,7 @@ __all__ = [
     "BGEEmbedder",
     "CohereEmbedder",
     "CohereEmbeddingError",
+    "EmbedResult",
     "Embedder",
     "EmbedderEntry",
     "EmbedderRegistry",

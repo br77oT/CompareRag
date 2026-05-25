@@ -32,11 +32,19 @@ class StageTiming(BaseModel):
 
 
 class RetrievalResult(BaseModel):
-    """The uniform shape returned by every Retriever implementation."""
+    """The uniform shape returned by every Retriever implementation.
+
+    Slice 08: ``prompt_tokens`` records the embedder token count used to
+    embed the query. BM25 contributes 0; Dense / Hybrid / HybridRerank
+    each carry the cloud embedder's billed input-token count when one
+    is in use. The query handler converts this to USD via the static
+    price table.
+    """
 
     retriever: str
     hits: list[Hit]
     timings: list[StageTiming] = Field(default_factory=list)
+    prompt_tokens: int = 0
 
 
 class Retriever(Protocol):

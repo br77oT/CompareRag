@@ -43,6 +43,12 @@ export type Trace = {
   created_at: number;
   retriever: RetrieverName;
   generator: string;
+  // Slice 08: USD cost for this query (embed_query + generate tokens
+  // converted via the static price table). 0 for local-only pipelines.
+  // ``prices_as_of`` is the date stamp on the price table at save time;
+  // the UI renders it as the "prices as of <date>" disclaimer.
+  cost_usd: number;
+  prices_as_of: string;
 };
 
 export type GeneratorEntry = {

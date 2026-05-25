@@ -35,6 +35,8 @@ describe("Trace page", () => {
       created_at: 1.846,
       retriever: "dense",
       generator: "openai:gpt-4o-mini",
+      cost_usd: 0.0125,
+      prices_as_of: "2026-05-01",
     });
 
     render(<Trace traceId={42} />);
@@ -53,6 +55,9 @@ describe("Trace page", () => {
     // Slice 05: Trace shows which generator was used.
     expect(screen.getByText(/generator:/i)).toBeInTheDocument();
     expect(screen.getByText("openai:gpt-4o-mini")).toBeInTheDocument();
+    // Slice 08: cost in USD with the "prices as of" disclaimer.
+    expect(screen.getByText(/cost: \$0.0125/)).toBeInTheDocument();
+    expect(screen.getByText(/prices as of 2026-05-01/)).toBeInTheDocument();
     // Retrieval scores
     expect(screen.getByText("c_x")).toBeInTheDocument();
     expect(screen.getByText("0.870")).toBeInTheDocument();

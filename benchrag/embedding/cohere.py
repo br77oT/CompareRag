@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import httpx
 
-from benchrag.embedding.base import EmbeddingError
+from benchrag.embedding.base import EmbedResult, EmbeddingError
 
 COHERE_DEFAULT_BASE_URL = "https://api.cohere.com"
 
@@ -62,8 +62,11 @@ class CohereEmbedder:
         return self._client if self._client is not None else httpx
 
     def embed(self, texts: list[str]) -> list[list[float]]:
+        return self.embed_with_usage(texts).vectors
+
+    def embed_with_usage(self, texts: list[str]) -> EmbedResult:
         if not texts:
-            return []
+            return EmbedResult(vectors=[], prompt_tokens=0)
         url = f"{self.base_url}/v1/embed"
         payload = {
             "model": self.model,
@@ -83,8 +86,13 @@ class CohereEmbedder:
             raise CohereEmbeddingError(f"cohere {resp.status_code}: {resp.text}")
         try:
             data = resp.json()
-            return list(data["embeddings"])
+            vectors = list(data["embeddings"])
         except (KeyError, TypeError, ValueError) as exc:
             raise CohereEmbeddingError(
                 f"malformed Cohere embeddings response: {exc}"
             ) from exc
+        # Cohere returns billed token counts under ``meta.billed_units``.
+        meta = data.get("meta") or {}
+        billed = meta.get("billed_units") or {}
+        prompt_tokens = int(billed.get("input_tokens") or 0)
+        return EmbedResult(vectors=vectors, prompt_tokens=prompt_tokens)

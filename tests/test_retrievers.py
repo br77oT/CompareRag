@@ -8,6 +8,7 @@ wiring is exercised in ``test_api_smoke.py``.
 
 from __future__ import annotations
 
+from benchrag.embedding.base import EmbedResult
 from benchrag.retrieval.base import RetrievalResult
 from benchrag.retrieval.bm25 import BM25Retriever
 from benchrag.retrieval.dense import DenseRetriever
@@ -21,12 +22,23 @@ from benchrag.retrieval.sparse import HashedBM25Encoder, SparseVector
 
 
 class FakeDenseEmbedder:
-    """Returns a vector whose first element is len(text); enough for routing."""
+    """Returns a vector whose first element is len(text); enough for routing.
+
+    Slice 08: ``embed_with_usage`` reports ``prompt_tokens = sum(len(t))``
+    so cost-propagation tests can assert non-zero tokens flow through the
+    retriever stack.
+    """
 
     dimension = 4
 
     def embed(self, texts: list[str]) -> list[list[float]]:
-        return [[float(len(t)), 0.0, 0.0, 0.0] for t in texts]
+        return self.embed_with_usage(texts).vectors
+
+    def embed_with_usage(self, texts: list[str]) -> EmbedResult:
+        return EmbedResult(
+            vectors=[[float(len(t)), 0.0, 0.0, 0.0] for t in texts],
+            prompt_tokens=sum(len(t) for t in texts),
+        )
 
 
 class FakeSparseEncoder:
@@ -89,6 +101,10 @@ def test_dense_retriever_returns_hits_with_timings_and_provenance():
     assert [h.score for h in result.hits] == [0.9, 0.7]
     stage_names = [t.stage_name for t in result.timings]
     assert "embed_query" in stage_names and "dense_search" in stage_names
+    # Slice 08: query embedder tokens propagate so the query handler can
+    # convert to USD via the price table. FakeDenseEmbedder reports
+    # sum(len(text)) — for "what is X?" that's 10.
+    assert result.prompt_tokens == len("what is X?")
 
 
 # ---- BM25Retriever -------------------------------------------------------

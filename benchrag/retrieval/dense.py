@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
+from benchrag.embedding.base import EmbedResult
 from benchrag.retrieval.base import (
     RetrievalResult,
     StageTiming,
@@ -14,6 +15,7 @@ from benchrag.retrieval.base import (
 
 class _Embedder(Protocol):
     def embed(self, texts: list[str]) -> list[list[float]]: ...
+    def embed_with_usage(self, texts: list[str]) -> EmbedResult: ...
 
 
 class _Store(Protocol):
@@ -33,11 +35,13 @@ class DenseRetriever:
     def retrieve(self, query: str, k: int) -> RetrievalResult:
         timings: list[StageTiming] = []
         with time_stage("embed_query", timings):
-            qvec = self.embedder.embed([query])[0]
+            embed_result = self.embedder.embed_with_usage([query])
+            qvec = embed_result.vectors[0]
         with time_stage("dense_search", timings):
             raw = self.store.search_dense(self.collection, qvec, k=k)
         return RetrievalResult(
             retriever=self.name,
             hits=[hit_from_payload(h) for h in raw],
             timings=timings,
+            prompt_tokens=embed_result.prompt_tokens,
         )

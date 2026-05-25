@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+from benchrag.embedding.base import EmbedResult
+
 DEFAULT_MODEL = "BAAI/bge-small-en-v1.5"
 
 
@@ -40,7 +42,13 @@ class BGEEmbedder:
         return self._dim
 
     def embed(self, texts: list[str]) -> list[list[float]]:
+        return self.embed_with_usage(texts).vectors
+
+    def embed_with_usage(self, texts: list[str]) -> EmbedResult:
         if not texts:
-            return []
+            return EmbedResult(vectors=[], prompt_tokens=0)
         model = _load_bge_model(self.model_name)
-        return model.encode(texts, normalize_embeddings=True).tolist()
+        vectors = model.encode(texts, normalize_embeddings=True).tolist()
+        # Local backends are free; we report 0 tokens so the cost
+        # calculator naturally returns $0.
+        return EmbedResult(vectors=vectors, prompt_tokens=0)

@@ -70,6 +70,17 @@ export function Trace({ traceId, onBack }: Props) {
                 <span className="font-mono text-xs">{trace.generator}</span>
               </>
             )}
+            <span className="ml-2 font-mono text-xs text-slate-600">
+              · cost: ${trace.cost_usd.toFixed(4)}
+            </span>
+            {trace.prices_as_of && (
+              <span
+                className="ml-1 text-[10px] font-normal text-slate-400"
+                title="USD computed from the checked-in price table"
+              >
+                (prices as of {trace.prices_as_of})
+              </span>
+            )}
           </CardTitle>
         </CardHeader>
         <CardContent>

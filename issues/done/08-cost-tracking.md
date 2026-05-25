@@ -1,6 +1,6 @@
 # 08 — Cost tracking via static price table
 
-**Status:** in-progress
+**Status:** done
 **Type:** AFK
 
 ## What to build
@@ -26,12 +26,12 @@ Decisions.
 
 ## Acceptance criteria
 
-- [ ] Each call to OpenAI / Anthropic / Cohere records input + output token
+- [x] Each call to OpenAI / Anthropic / Cohere records input + output token
       counts
-- [ ] Cost in USD computed and stored per Trace
-- [ ] Local pipelines record cost as $0
-- [ ] Static price table covers all enabled cloud models
-- [ ] Trace page shows cost with the "prices as of <date>" disclaimer
+- [x] Cost in USD computed and stored per Trace
+- [x] Local pipelines record cost as $0
+- [x] Static price table covers all enabled cloud models
+- [x] Trace page shows cost with the "prices as of <date>" disclaimer
 
 ## Blocked by
 

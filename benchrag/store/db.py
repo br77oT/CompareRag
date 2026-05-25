@@ -95,6 +95,19 @@ MIGRATIONS: list[tuple[str, str]] = [
             ON ingestion_runs(dataset_id, content_hash);
         """,
     ),
+    (
+        "0007_traces_add_cost",
+        # Slice 08: per-Trace USD cost computed from token counts +
+        # checked-in price table. ``prices_as_of`` is the date stamp on
+        # the table at the time the Trace was written so the UI can
+        # render an honest "prices as of <date>" disclaimer even after
+        # the table is updated later. Local pipelines write cost=0 and
+        # an empty prices_as_of.
+        """
+        ALTER TABLE traces ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0;
+        ALTER TABLE traces ADD COLUMN prices_as_of TEXT NOT NULL DEFAULT '';
+        """,
+    ),
 ]
 
 

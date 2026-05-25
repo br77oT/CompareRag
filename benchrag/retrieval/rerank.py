@@ -65,7 +65,12 @@ class HybridRerankRetriever:
             )
             for h, s in top
         ]
-        return RetrievalResult(retriever=self.name, hits=hits, timings=timings)
+        return RetrievalResult(
+            retriever=self.name,
+            hits=hits,
+            timings=timings,
+            prompt_tokens=hybrid_result.prompt_tokens,
+        )
 
 
 def default_bge_reranker_factory() -> _Reranker:
