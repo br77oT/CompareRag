@@ -13,8 +13,8 @@ class Settings(BaseSettings):
     ollama_model: str = "qwen2.5:7b-instruct"
     embedding_model: str = "BAAI/bge-small-en-v1.5"
 
-    # Walking skeleton: single hardcoded collection. Replaced by content-addressing in slice 07.
-    collection: str = "walking_skeleton"
+    # SQLite file backing Dataset / Sweep / Trace / Result rows (PRD §Sweep model).
+    db_path: str = "data/benchrag.db"
 
     chunk_target_tokens: int = 512
     retrieval_top_k: int = 5

@@ -18,11 +18,25 @@ export type IngestResponse = {
   collection: string;
 };
 
-async function postJson<T>(path: string, body: unknown): Promise<T> {
+export type Dataset = {
+  id: number;
+  name: string;
+  corpus_path: string;
+  created_at: number;
+};
+
+async function request<T>(
+  path: string,
+  init: RequestInit & { jsonBody?: unknown } = {},
+): Promise<T> {
+  const { jsonBody, headers, ...rest } = init;
   const res = await fetch(`/api${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    headers: {
+      ...(jsonBody !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...(headers ?? {}),
+    },
+    body: jsonBody !== undefined ? JSON.stringify(jsonBody) : init.body,
+    ...rest,
   });
   if (!res.ok) {
     let detail = res.statusText;
@@ -34,10 +48,24 @@ async function postJson<T>(path: string, body: unknown): Promise<T> {
     }
     throw new Error(detail);
   }
+  if (res.status === 204) return undefined as T;
   return res.json();
 }
 
 export const api = {
-  ingest: (path: string) => postJson<IngestResponse>("/ingest", { path }),
-  query: (question: string) => postJson<QueryResponse>("/query", { question }),
+  listDatasets: () => request<Dataset[]>("/datasets"),
+  createDataset: (name: string, corpus_path: string) =>
+    request<Dataset>("/datasets", { method: "POST", jsonBody: { name, corpus_path } }),
+  deleteDataset: (id: number) =>
+    request<void>(`/datasets/${id}`, { method: "DELETE" }),
+  ingest: (datasetId: number, path: string) =>
+    request<IngestResponse>(`/datasets/${datasetId}/ingest`, {
+      method: "POST",
+      jsonBody: { path },
+    }),
+  query: (datasetId: number, question: string) =>
+    request<QueryResponse>(`/datasets/${datasetId}/query`, {
+      method: "POST",
+      jsonBody: { question },
+    }),
 };

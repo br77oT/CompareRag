@@ -66,6 +66,14 @@ def search_dense(name: str, query_vector: list[float], k: int) -> list[dict]:
     return [{"score": h.score, **(h.payload or {})} for h in hits]
 
 
+def delete_collection(name: str) -> None:
+    """Drop a collection if it exists; no-op when it doesn't."""
+    client = _client()
+    collections = {c.name for c in client.get_collections().collections}
+    if name in collections:
+        client.delete_collection(collection_name=name)
+
+
 def _point_id(chunk_id: str) -> int:
     """Qdrant point IDs must be int or UUID. Hash chunk_id to a stable 63-bit int."""
     import hashlib

@@ -1,19 +1,26 @@
-"""Smoke tests for the walking-skeleton API.
+"""Smoke tests for the dataset-scoped API.
 
-We stub the external boundaries (PDF parser, embedder, Qdrant, Ollama) and
-check the route wires them together. Per PRD §Testing Decisions, thin layers
-get smoke tests at most.
+Slice 02 introduces ``Dataset`` as the unit of corpus organization. Ingest +
+query are scoped under ``/datasets/:id/...``. We stub the external boundaries
+(PDF parser, embedder, Qdrant, Ollama); per PRD §Testing Decisions, thin
+routes get smoke tests at most.
 """
 
 from __future__ import annotations
 
+import sqlite3
+
+import pytest
 from fastapi.testclient import TestClient
 
+from benchrag.api import datasets as datasets_api
 from benchrag.api import ingest_query
+from benchrag.datasets.service import collection_name_for
 from benchrag.generation import ollama as ollama_gen
 from benchrag.ingestion import document_processor
 from benchrag.ingestion.chunker import Section
 from benchrag.main import create_app
+from benchrag.store import db as db_module
 from benchrag.store import qdrant as qdrant_store
 
 
@@ -25,12 +32,25 @@ class FakeEmbedder:
         return [[float(len(t)), 0.0, 0.0, 0.0] for t in texts]
 
 
-def _install_fakes(monkeypatch, retrieved_hits):
+@pytest.fixture
+def db(monkeypatch) -> sqlite3.Connection:
+    """Wire every ``connect()`` call to a single in-memory SQLite."""
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    db_module.migrate(conn)
+    monkeypatch.setattr(db_module, "connect", lambda: conn)
+    monkeypatch.setattr(datasets_api, "connect", lambda: conn)
+    monkeypatch.setattr(ingest_query, "connect", lambda: conn)
+    yield conn
+    conn.close()
+
+
+def _install_pipeline_fakes(monkeypatch, retrieved_hits):
     monkeypatch.setattr(ingest_query, "_embedder", lambda: FakeEmbedder())
     monkeypatch.setattr(document_processor, "parse_pdf", lambda path: _fake_sections())
     monkeypatch.setattr(ingest_query, "parse_pdf", lambda path: _fake_sections())
 
-    upserted = {}
+    upserted: dict[str, dict] = {}
 
     def fake_ensure(name, dim):
         upserted.setdefault(name, {"dim": dim, "chunks": []})
@@ -44,8 +64,6 @@ def _install_fakes(monkeypatch, retrieved_hits):
     monkeypatch.setattr(qdrant_store, "ensure_collection", fake_ensure)
     monkeypatch.setattr(qdrant_store, "upsert_chunks", fake_upsert)
     monkeypatch.setattr(qdrant_store, "search_dense", fake_search)
-    # routes imported the symbol directly via `from benchrag.store import qdrant`,
-    # so patching the package module above suffices.
 
     monkeypatch.setattr(
         ollama_gen,
@@ -69,37 +87,118 @@ def test_healthz():
     assert client.get("/healthz").json() == {"ok": True}
 
 
-def test_ingest_then_query_round_trip(monkeypatch, tmp_path):
+def test_create_list_get_delete_dataset(db, tmp_path):
+    client = TestClient(create_app())
+
+    # Empty list.
+    r = client.get("/datasets")
+    assert r.status_code == 200
+    assert r.json() == []
+
+    # Create.
+    r = client.post("/datasets", json={"name": "alpha", "corpus_path": str(tmp_path)})
+    assert r.status_code == 201, r.text
+    created = r.json()
+    assert created["name"] == "alpha"
+    assert created["corpus_path"] == str(tmp_path)
+    ds_id = created["id"]
+
+    # Get by id.
+    r = client.get(f"/datasets/{ds_id}")
+    assert r.status_code == 200
+    assert r.json()["id"] == ds_id
+
+    # List.
+    r = client.get("/datasets")
+    assert r.status_code == 200
+    assert [d["id"] for d in r.json()] == [ds_id]
+
+    # Delete.
+    r = client.delete(f"/datasets/{ds_id}")
+    assert r.status_code == 204
+
+    # Gone.
+    r = client.get(f"/datasets/{ds_id}")
+    assert r.status_code == 404
+
+
+def test_create_dataset_rejects_duplicate_name(db, tmp_path):
+    client = TestClient(create_app())
+    body = {"name": "dup", "corpus_path": str(tmp_path)}
+    assert client.post("/datasets", json=body).status_code == 201
+    r = client.post("/datasets", json=body)
+    assert r.status_code == 409, r.text
+
+
+def test_ingest_then_query_round_trip_under_dataset(db, monkeypatch, tmp_path):
     pdf = tmp_path / "fake.pdf"
     pdf.write_text("not really a pdf, parse_pdf is stubbed")
 
     hits = [
         {"chunk_id": "c_1", "text": "hello world", "score": 0.9, "heading_path": ["Intro"], "page": 1}
     ]
-    _install_fakes(monkeypatch, hits)
+    upserted = _install_pipeline_fakes(monkeypatch, hits)
 
     client = TestClient(create_app())
-    r = client.post("/ingest", json={"path": str(pdf)})
+    r = client.post("/datasets", json={"name": "ds1", "corpus_path": str(tmp_path)})
+    assert r.status_code == 201, r.text
+    ds_id = r.json()["id"]
+
+    r = client.post(f"/datasets/{ds_id}/ingest", json={"path": str(pdf)})
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["chunks_ingested"] >= 1
+    assert body["collection"] == collection_name_for(ds_id)
+    # Confirms a per-dataset Qdrant collection was created.
+    assert collection_name_for(ds_id) in upserted
 
-    r = client.post("/query", json={"question": "what?"})
+    r = client.post(f"/datasets/{ds_id}/query", json={"question": "what?"})
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["answer"] == "stub answer"
     assert body["retrieved"][0]["chunk_id"] == "c_1"
 
 
-def test_ingest_missing_file_returns_404(monkeypatch):
-    monkeypatch.setattr(ingest_query, "_embedder", lambda: FakeEmbedder())
+def test_ingest_unknown_dataset_returns_404(db):
     client = TestClient(create_app())
-    r = client.post("/ingest", json={"path": "/nope/does/not/exist.pdf"})
+    r = client.post("/datasets/9999/ingest", json={"path": "/anything"})
     assert r.status_code == 404
 
 
-def test_query_with_no_documents_returns_409(monkeypatch):
-    _install_fakes(monkeypatch, retrieved_hits=[])
+def test_query_unknown_dataset_returns_404(db):
     client = TestClient(create_app())
-    r = client.post("/query", json={"question": "anything?"})
+    r = client.post("/datasets/9999/query", json={"question": "anything?"})
+    assert r.status_code == 404
+
+
+def test_ingest_missing_file_returns_404(db, monkeypatch, tmp_path):
+    monkeypatch.setattr(ingest_query, "_embedder", lambda: FakeEmbedder())
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+    r = client.post(f"/datasets/{ds_id}/ingest", json={"path": "/nope/does/not/exist.pdf"})
+    assert r.status_code == 404
+
+
+def test_query_with_no_documents_returns_409(db, monkeypatch, tmp_path):
+    _install_pipeline_fakes(monkeypatch, retrieved_hits=[])
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+    r = client.post(f"/datasets/{ds_id}/query", json={"question": "anything?"})
     assert r.status_code == 409
+
+
+def test_delete_dataset_cleans_up_qdrant_collection(db, monkeypatch, tmp_path):
+    _install_pipeline_fakes(monkeypatch, retrieved_hits=[])
+
+    deleted: list[str] = []
+    monkeypatch.setattr(qdrant_store, "delete_collection", lambda name: deleted.append(name))
+
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+
+    r = client.delete(f"/datasets/{ds_id}")
+    assert r.status_code == 204
+    assert deleted == [collection_name_for(ds_id)]

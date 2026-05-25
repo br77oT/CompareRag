@@ -1,10 +1,12 @@
-import { useState } from "react";
-import { api, type QueryResponse } from "@/lib/api";
+import { useEffect, useState } from "react";
+import { api, type Dataset, type QueryResponse } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 export function Chat() {
+  const [datasets, setDatasets] = useState<Dataset[]>([]);
+  const [datasetId, setDatasetId] = useState<number | null>(null);
   const [pdfPath, setPdfPath] = useState("");
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState<QueryResponse | null>(null);
@@ -12,13 +14,26 @@ export function Chat() {
   const [error, setError] = useState<string | null>(null);
   const [ingestStatus, setIngestStatus] = useState<string | null>(null);
 
+  useEffect(() => {
+    void (async () => {
+      try {
+        const list = await api.listDatasets();
+        setDatasets(list);
+        if (list.length > 0 && datasetId === null) setDatasetId(list[0].id);
+      } catch (e: unknown) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   async function handleIngest() {
-    if (!pdfPath) return;
+    if (!pdfPath || datasetId === null) return;
     setBusy(true);
     setError(null);
     setIngestStatus(null);
     try {
-      const r = await api.ingest(pdfPath);
+      const r = await api.ingest(datasetId, pdfPath);
       setIngestStatus(`ingested ${r.chunks_ingested} chunks into ${r.collection}`);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -28,12 +43,12 @@ export function Chat() {
   }
 
   async function handleAsk() {
-    if (!question) return;
+    if (!question || datasetId === null) return;
     setBusy(true);
     setError(null);
     setAnswer(null);
     try {
-      setAnswer(await api.query(question));
+      setAnswer(await api.query(datasetId, question));
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -43,7 +58,33 @@ export function Chat() {
 
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-6">
-      <h1 className="text-2xl font-bold">BenchRag — Walking skeleton</h1>
+      <h1 className="text-2xl font-bold">BenchRag — Chat</h1>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Dataset</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {datasets.length === 0 ? (
+            <p className="text-sm text-amber-700">
+              No datasets yet. Create one on the Datasets page first.
+            </p>
+          ) : (
+            <select
+              aria-label="dataset"
+              className="w-full rounded border border-slate-200 p-2 text-sm"
+              value={datasetId ?? ""}
+              onChange={(e) => setDatasetId(Number(e.target.value))}
+            >
+              {datasets.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>
@@ -56,7 +97,7 @@ export function Chat() {
             onChange={(e) => setPdfPath(e.target.value)}
             aria-label="pdf path"
           />
-          <Button onClick={handleIngest} disabled={busy || !pdfPath}>
+          <Button onClick={handleIngest} disabled={busy || !pdfPath || datasetId === null}>
             Ingest
           </Button>
           {ingestStatus && <p className="text-sm text-emerald-700">{ingestStatus}</p>}
@@ -75,7 +116,7 @@ export function Chat() {
             onKeyDown={(e) => e.key === "Enter" && !busy && handleAsk()}
             aria-label="question"
           />
-          <Button onClick={handleAsk} disabled={busy || !question}>
+          <Button onClick={handleAsk} disabled={busy || !question || datasetId === null}>
             Ask
           </Button>
         </CardContent>

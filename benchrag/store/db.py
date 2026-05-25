@@ -1,0 +1,61 @@
+"""SQLite connection + migration helpers.
+
+A single SQLite file under ``data/`` holds Dataset / Sweep / Trace / Result
+rows (see PRD §"Sweep model (SQLite-backed)"). This slice (02) only creates
+the ``datasets`` table; later slices append more migrations to ``MIGRATIONS``.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+from benchrag.settings import settings
+
+# Each migration is run inside a transaction; tracked by ``schema_migrations``.
+MIGRATIONS: list[tuple[str, str]] = [
+    (
+        "0001_datasets",
+        """
+        CREATE TABLE IF NOT EXISTS datasets (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            name         TEXT NOT NULL UNIQUE,
+            corpus_path  TEXT NOT NULL,
+            created_at   REAL NOT NULL
+        );
+        """,
+    ),
+]
+
+
+def connect(db_path: str | Path | None = None) -> sqlite3.Connection:
+    """Open a sqlite3 connection with sensible defaults applied + migrations run."""
+    path = Path(db_path) if db_path is not None else Path(settings.db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    migrate(conn)
+    return conn
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    """Apply pending migrations to ``conn``. Safe to call repeatedly."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            name TEXT PRIMARY KEY,
+            applied_at REAL NOT NULL
+        )
+        """
+    )
+    applied = {r["name"] for r in conn.execute("SELECT name FROM schema_migrations")}
+    for name, ddl in MIGRATIONS:
+        if name in applied:
+            continue
+        with conn:
+            conn.executescript(ddl)
+            conn.execute(
+                "INSERT INTO schema_migrations(name, applied_at) VALUES (?, strftime('%s','now'))",
+                (name,),
+            )

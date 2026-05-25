@@ -1,7 +1,8 @@
-"""Walking-skeleton router: ``POST /ingest`` and ``POST /query``.
+"""Dataset-scoped ingestion + query endpoints.
 
-Subsequent slices replace this with per-resource routers (datasets, sweeps,
-traces) and remove the hardcoded single-collection assumption.
+Both endpoints accept ``dataset_id`` as a path parameter. Slice 02 maps a
+dataset 1:1 to a Qdrant collection; slice 07 generalises this to
+content-addressed collections across the (parser, chunker, embedder) tuple.
 """
 
 from __future__ import annotations
@@ -12,14 +13,20 @@ import tiktoken
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from benchrag.datasets.service import (
+    DatasetNotFoundError,
+    collection_name_for,
+    get_dataset,
+)
 from benchrag.embedding.bge import BGEEmbedder
 from benchrag.generation.ollama import OllamaGenerationError, chat
 from benchrag.ingestion.chunker import StructureAwareChunker
 from benchrag.ingestion.document_processor import parse_pdf
 from benchrag.settings import settings
 from benchrag.store import qdrant
+from benchrag.store.db import connect
 
-router = APIRouter()
+router = APIRouter(prefix="/datasets")
 
 
 class IngestRequest(BaseModel):
@@ -62,8 +69,18 @@ def _chunker() -> StructureAwareChunker:
     )
 
 
-@router.post("/ingest", response_model=IngestResponse)
-def ingest(req: IngestRequest) -> IngestResponse:
+def _require_dataset(dataset_id: int) -> str:
+    try:
+        get_dataset(connect(), dataset_id)
+    except DatasetNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return collection_name_for(dataset_id)
+
+
+@router.post("/{dataset_id}/ingest", response_model=IngestResponse)
+def ingest(dataset_id: int, req: IngestRequest) -> IngestResponse:
+    collection = _require_dataset(dataset_id)
+
     try:
         sections = parse_pdf(req.path)
     except FileNotFoundError:
@@ -74,18 +91,20 @@ def ingest(req: IngestRequest) -> IngestResponse:
         raise HTTPException(status_code=422, detail="no extractable text in document")
 
     embedder = _embedder()
-    qdrant.ensure_collection(settings.collection, embedder.dimension)
+    qdrant.ensure_collection(collection, embedder.dimension)
     vectors = embedder.embed([c.text for c in chunks])
-    qdrant.upsert_chunks(settings.collection, chunks, vectors)
+    qdrant.upsert_chunks(collection, chunks, vectors)
 
-    return IngestResponse(chunks_ingested=len(chunks), collection=settings.collection)
+    return IngestResponse(chunks_ingested=len(chunks), collection=collection)
 
 
-@router.post("/query", response_model=QueryResponse)
-def query(req: QueryRequest) -> QueryResponse:
+@router.post("/{dataset_id}/query", response_model=QueryResponse)
+def query(dataset_id: int, req: QueryRequest) -> QueryResponse:
+    collection = _require_dataset(dataset_id)
+
     embedder = _embedder()
     qvec = embedder.embed([req.question])[0]
-    hits = qdrant.search_dense(settings.collection, qvec, k=settings.retrieval_top_k)
+    hits = qdrant.search_dense(collection, qvec, k=settings.retrieval_top_k)
     if not hits:
         raise HTTPException(status_code=409, detail="no documents ingested yet")
 
