@@ -1,6 +1,6 @@
 # 04 — Retriever axis: Dense, BM25, Hybrid, HybridRerank
 
-**Status:** needs-triage
+**Status:** in-progress
 **Type:** AFK
 
 ## What to build
