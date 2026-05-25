@@ -1,6 +1,6 @@
 # 08 — Cost tracking via static price table
 
-**Status:** needs-triage
+**Status:** in-progress
 **Type:** AFK
 
 ## What to build
