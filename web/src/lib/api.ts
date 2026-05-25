@@ -6,6 +6,14 @@ export type RetrievedChunk = {
   score: number;
   heading_path: string[];
   page: number | null;
+  // Slice 16: identifiers for the source PDF region a citation came
+  // from. ``doc_id`` is the short, stable hash that
+  // ``GET /pdf/{doc_id}/page/{n}/region`` resolves; ``bbox`` is the
+  // ``[x0, y0, x1, y1]`` in PDF canvas units (top-left origin). Both
+  // ``null`` for legacy chunks ingested before slice 16, in which case
+  // the citation hover falls back to a text snippet.
+  doc_id: string | null;
+  bbox: number[] | null;
 };
 
 export type RetrieverName = "dense" | "bm25" | "hybrid" | "hybrid_rerank";
@@ -182,4 +190,10 @@ export const api = {
   listEmbedders: () => request<EmbedderEntry[]>("/embedders"),
   listChunkers: () => request<ChunkerEntry[]>("/chunkers"),
   listVectorStores: () => request<VectorStoreEntry[]>("/vector_stores"),
+  // Slice 16: returns the API path for a cropped PDF page region. The
+  // server is content-addressed so repeated hovers hit the on-disk
+  // cache; the browser also caches via the immutable Cache-Control
+  // headers the endpoint sets.
+  pdfRegionUrl: (doc_id: string, page: number, bbox: number[]) =>
+    `/api/pdf/${doc_id}/page/${page}/region?bbox=${bbox.join(",")}`,
 };

@@ -81,6 +81,7 @@ class FixedTokenChunker:
                     page=origin.page,
                     token_count=self._count(text),
                     source_path=source_path,
+                    bbox=list(origin.bbox) if origin.bbox else None,
                 )
             )
             if start + self.size >= len(words):

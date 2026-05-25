@@ -116,6 +116,11 @@ class LocalQdrantStore:
                         "page": chunk.page,
                         "source_path": chunk.source_path,
                         "token_count": chunk.token_count,
+                        # Slice 16: payload carries the source identifier +
+                        # page region so the React citation popovers can
+                        # request a cropped PNG of the cited area.
+                        "doc_id": chunk.doc_id,
+                        "bbox": chunk.bbox,
                     },
                 )
             )

@@ -14,6 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CitationChip } from "@/components/CitationChip";
 
 type ChatProps = {
   onViewTrace?: (traceId: number) => void;
@@ -418,9 +419,9 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
               <ul className="space-y-2">
                 {answer.retrieved.map((r) => (
                   <li key={r.chunk_id} className="rounded border border-slate-100 p-2 text-xs">
-                    <div className="flex justify-between font-mono text-slate-500">
-                      <span>{r.chunk_id}</span>
-                      <span>score {r.score.toFixed(3)}</span>
+                    <div className="flex justify-between text-slate-500">
+                      <CitationChip chunk={r} />
+                      <span className="font-mono">score {r.score.toFixed(3)}</span>
                     </div>
                     <p className="mt-1 line-clamp-3">{r.text}</p>
                   </li>

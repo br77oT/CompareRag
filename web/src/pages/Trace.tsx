@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api, type Trace as TraceData } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CitationChip } from "@/components/CitationChip";
 
 type Props = {
   traceId: number;
@@ -129,7 +130,9 @@ export function Trace({ traceId, onBack }: Props) {
               <tbody>
                 {trace.retrieval_results.map((r) => (
                   <tr key={r.chunk_id} className="border-t border-slate-100">
-                    <td className="py-1 font-mono">{r.chunk_id}</td>
+                    <td className="py-1">
+                      <CitationChip chunk={r} />
+                    </td>
                     <td className="py-1">{r.score.toFixed(3)}</td>
                     <td className="py-1">{r.page ?? ""}</td>
                     <td className="py-1">{(r.heading_path ?? []).join(" › ")}</td>

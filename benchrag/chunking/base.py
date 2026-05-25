@@ -22,11 +22,19 @@ TokenCounter = Callable[[str], int]
 
 @dataclass(frozen=True)
 class Section:
-    """A logical region of the source document with a heading path and page."""
+    """A logical region of the source document with a heading path and page.
+
+    Slice 16: ``bbox`` is the section's bounding box on the source PDF
+    page (``[x0, y0, x1, y1]`` in PDF canvas units, top-left origin) so
+    chunks emitted from the section can inherit it for citation hovers.
+    The parser fills it in via :func:`benchrag.documents.regions` style
+    coordinates; older parsers (or text-only fallbacks) leave it ``None``.
+    """
 
     heading_path: list[str]
     text: str
     page: int | None = None
+    bbox: list[float] | None = None
 
 
 class Chunker(Protocol):

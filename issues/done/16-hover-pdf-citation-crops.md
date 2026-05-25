@@ -1,6 +1,6 @@
 # 16 — Hover-to-source PDF crops on citations
 
-**Status:** in-progress
+**Status:** done
 **Type:** AFK
 
 ## What to build
@@ -27,11 +27,11 @@ Decisions.
 
 ## Acceptance criteria
 
-- [ ] Chunk metadata includes bbox per chunk after ingestion
-- [ ] PDF region endpoint returns a correctly cropped PNG
-- [ ] Hovering a citation in Chat or Trace shows the crop within ~300 ms
-- [ ] Crops are cached so repeated hovers don't re-render
-- [ ] Citations without bbox metadata (legacy data) gracefully show a textual
+- [x] Chunk metadata includes bbox per chunk after ingestion
+- [x] PDF region endpoint returns a correctly cropped PNG
+- [x] Hovering a citation in Chat or Trace shows the crop within ~300 ms
+- [x] Crops are cached so repeated hovers don't re-render
+- [x] Citations without bbox metadata (legacy data) gracefully show a textual
       fallback
 
 ## Blocked by

@@ -39,15 +39,22 @@ def _sections_from_docling(doc) -> list[Section]:
     current_path: list[str] = []
     buf: list[str] = []
     buf_page: int | None = None
+    buf_bbox: list[float] | None = None
 
     def flush() -> None:
-        nonlocal buf, buf_page
+        nonlocal buf, buf_page, buf_bbox
         if buf:
             sections.append(
-                Section(heading_path=list(current_path), text="\n\n".join(buf), page=buf_page)
+                Section(
+                    heading_path=list(current_path),
+                    text="\n\n".join(buf),
+                    page=buf_page,
+                    bbox=buf_bbox,
+                )
             )
         buf = []
         buf_page = None
+        buf_bbox = None
 
     for item in _iterate(doc):
         text = (getattr(item, "text", "") or "").strip()
@@ -55,6 +62,7 @@ def _sections_from_docling(doc) -> list[Section]:
             continue
         label = getattr(item, "label", "") or ""
         page = _page_of(item)
+        bbox = _bbox_of(item)
 
         if label.startswith("section_header") or label == "title":
             flush()
@@ -63,10 +71,64 @@ def _sections_from_docling(doc) -> list[Section]:
         else:
             if buf_page is None:
                 buf_page = page
+            # Union the per-item bboxes that fall on the same page as the
+            # first item of the buffer; cross-page items can't share one
+            # bbox, so we drop into a "no bbox" state for those sections.
+            buf_bbox = _union_bbox(buf_bbox, bbox if page == buf_page else None)
             buf.append(text)
 
     flush()
     return sections
+
+
+def _bbox_of(item) -> list[float] | None:
+    """Extract a top-left-origin ``[x0, y0, x1, y1]`` from a Docling item.
+
+    Docling's ``prov[0].bbox`` is a ``BoundingBox`` with ``l``, ``t``,
+    ``r``, ``b`` and a ``coord_origin``; default is TOPLEFT but PDF
+    elements sometimes carry BOTTOMLEFT and need conversion. We pass
+    through the page size when one is exposed so the conversion is
+    correct; otherwise we trust the stored ``l/t/r/b`` as-is.
+    """
+    prov = getattr(item, "prov", None)
+    if not prov:
+        return None
+    try:
+        first = prov[0]
+        bbox = getattr(first, "bbox", None)
+        if bbox is None:
+            return None
+        # Normalise to top-left origin when the API is available.
+        to_top_left = getattr(bbox, "to_top_left_origin", None)
+        if callable(to_top_left):
+            page_height = getattr(first, "page_height", None)
+            if page_height is not None:
+                bbox = to_top_left(page_height=page_height)
+        x0 = float(getattr(bbox, "l"))
+        y0 = float(getattr(bbox, "t"))
+        x1 = float(getattr(bbox, "r"))
+        y1 = float(getattr(bbox, "b"))
+        if x1 <= x0 or y1 <= y0:
+            return None
+        return [x0, y0, x1, y1]
+    except (AttributeError, IndexError, TypeError, ValueError):
+        return None
+
+
+def _union_bbox(
+    acc: list[float] | None, nxt: list[float] | None
+) -> list[float] | None:
+    """Element-wise min/max union of two bboxes (either may be ``None``)."""
+    if acc is None:
+        return list(nxt) if nxt is not None else None
+    if nxt is None:
+        return acc
+    return [
+        min(acc[0], nxt[0]),
+        min(acc[1], nxt[1]),
+        max(acc[2], nxt[2]),
+        max(acc[3], nxt[3]),
+    ]
 
 
 def _iterate(doc):

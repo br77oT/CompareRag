@@ -58,6 +58,7 @@ class StructureAwareChunker:
                         page=section.page,
                         token_count=token_count,
                         source_path=source_path,
+                        bbox=list(section.bbox) if section.bbox else None,
                     )
                 )
         return out

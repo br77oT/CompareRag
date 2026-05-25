@@ -33,6 +33,7 @@ from benchrag.datasets.service import (
     DatasetNotFoundError,
     get_dataset,
 )
+from benchrag.documents.service import register_document
 from benchrag.embedding import Embedder, EmbedderRegistry, EmbeddingError
 from benchrag.embedding.base import parse_embedder_id
 from benchrag.generation import (
@@ -167,6 +168,12 @@ class RetrievedChunk(BaseModel):
     score: float
     heading_path: list[str] = []
     page: int | None = None
+    # Slice 16: pointers to the source PDF region so citation hovers
+    # can render a cropped image. Both ``None`` for legacy chunks that
+    # were ingested before slice 16 — the UI falls back to a textual
+    # snippet in that case.
+    doc_id: str | None = None
+    bbox: list[float] | None = None
 
 
 class QueryResponse(BaseModel):
@@ -391,6 +398,14 @@ def ingest(dataset_id: int, req: IngestRequest) -> IngestResponse:
                 status_code=422, detail="no extractable text in document"
             )
 
+        # Slice 16: register the source PDF in the documents table so the
+        # citation-hover endpoint can resolve doc_id -> path on read.
+        # Decorate each chunk with the resulting doc_id; the vector store
+        # persists it on the payload alongside text + bbox.
+        doc_id = register_document(connect(), req.path)
+        for c in chunks:
+            c.doc_id = doc_id
+
         store.ensure_collection(collection, embedder.dimension)
 
         t0 = time.perf_counter()
@@ -530,6 +545,8 @@ def query(dataset_id: int, req: QueryRequest) -> QueryResponse:
                 score=h["score"],
                 heading_path=h.get("heading_path") or [],
                 page=h.get("page"),
+                doc_id=h.get("doc_id"),
+                bbox=h.get("bbox"),
             )
             for h in hits
         ],

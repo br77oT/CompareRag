@@ -17,6 +17,7 @@ from benchrag.api import datasets as datasets_api
 from benchrag.api import embedders as embedders_api
 from benchrag.api import generators as generators_api
 from benchrag.api import ingest_query
+from benchrag.api import pdf_regions as pdf_regions_api
 from benchrag.api import traces as traces_api
 from benchrag.generation import ollama as ollama_gen
 from benchrag.ingestion import document_processor
@@ -62,6 +63,7 @@ def db(monkeypatch) -> sqlite3.Connection:
     monkeypatch.setattr(datasets_api, "connect", lambda: conn)
     monkeypatch.setattr(ingest_query, "connect", lambda: conn)
     monkeypatch.setattr(traces_api, "connect", lambda: conn)
+    monkeypatch.setattr(pdf_regions_api, "connect", lambda: conn)
     yield conn
     conn.close()
 
@@ -868,6 +870,122 @@ def test_ingest_with_unknown_vector_store_returns_400(db, monkeypatch, tmp_path)
         },
     )
     assert r.status_code == 400, r.text
+
+
+# ------------------------------------------------------- slice 16: PDF crops
+
+
+def test_ingest_registers_document_and_query_surfaces_doc_id_and_bbox(
+    db, monkeypatch, tmp_path
+):
+    """Slice 16: ingestion registers the source PDF in the documents table
+    and decorates chunks with ``doc_id`` so the citation hover endpoint
+    can resolve them. Retrieval results carry ``doc_id`` + ``bbox``."""
+    pdf = tmp_path / "fake.pdf"
+    pdf.write_text("stub")
+
+    hits = [
+        {
+            "chunk_id": "c_1",
+            "text": "hello world",
+            "score": 0.9,
+            "heading_path": ["Intro"],
+            "page": 1,
+            "doc_id": "abc123",
+            "bbox": [10.0, 20.0, 100.0, 50.0],
+        }
+    ]
+    _install_pipeline_fakes(monkeypatch, hits)
+
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+
+    client.post(f"/datasets/{ds_id}/ingest", json={"path": str(pdf)})
+
+    # The documents table now has a row for the ingested PDF.
+    rows = db.execute("SELECT doc_id, source_path FROM documents").fetchall()
+    assert len(rows) == 1
+    assert rows[0]["source_path"] == str(pdf.resolve())
+
+    # The retrieval response surfaces doc_id + bbox so the React side can
+    # build the crop URL without a second round trip.
+    q = client.post(f"/datasets/{ds_id}/query", json={"question": "what?"})
+    assert q.status_code == 200, q.text
+    chunk = q.json()["retrieved"][0]
+    assert chunk["doc_id"] == "abc123"
+    assert chunk["bbox"] == [10.0, 20.0, 100.0, 50.0]
+
+
+def test_get_pdf_region_returns_png_for_registered_document(
+    db, monkeypatch, tmp_path
+):
+    """Smoke: a registered doc + valid bbox returns a PNG via the cached renderer."""
+    pdf = tmp_path / "doc.pdf"
+    pdf.write_text("stub")
+
+    # Register the document directly via the SQLite-backed service.
+    from benchrag.documents.service import register_document
+
+    doc_id = register_document(db, str(pdf))
+
+    # Stub the renderer so the test doesn't depend on pypdfium2 being able
+    # to open our throwaway file. ``FileResponse`` only needs an on-disk
+    # target so we hand it back a tiny PNG-shaped sentinel.
+    cache_root = tmp_path / "crops"
+    cache_root.mkdir()
+    cached = cache_root / "crop.png"
+    cached.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+
+    from benchrag.api import pdf_regions as pdf_regions_module
+
+    monkeypatch.setattr(
+        pdf_regions_module, "render_with_cache", lambda **kw: cached
+    )
+
+    client = TestClient(create_app())
+    r = client.get(f"/pdf/{doc_id}/page/1/region?bbox=0,0,100,50")
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"] == "image/png"
+    assert r.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_get_pdf_region_returns_404_for_unknown_doc_id(db):
+    client = TestClient(create_app())
+    r = client.get("/pdf/deadbeef/page/1/region?bbox=0,0,10,10")
+    assert r.status_code == 404
+    assert "deadbeef" in r.json()["detail"]
+
+
+def test_get_pdf_region_returns_400_for_malformed_bbox(db, tmp_path):
+    """The handler validates ``bbox`` before doing any disk IO."""
+    pdf = tmp_path / "doc.pdf"
+    pdf.write_text("stub")
+
+    from benchrag.documents.service import register_document
+
+    doc_id = register_document(db, str(pdf))
+
+    client = TestClient(create_app())
+    r = client.get(f"/pdf/{doc_id}/page/1/region?bbox=not,a,number,here")
+    assert r.status_code == 400
+
+
+def test_get_pdf_region_returns_404_when_source_missing_on_disk(db, tmp_path):
+    """If the ingested PDF has since been deleted, the endpoint 404s
+    cleanly rather than 500ing inside the renderer."""
+    pdf = tmp_path / "vanished.pdf"
+    pdf.write_text("stub")
+
+    from benchrag.documents.service import register_document
+
+    doc_id = register_document(db, str(pdf))
+    pdf.unlink()  # gone after ingest
+
+    client = TestClient(create_app())
+    r = client.get(f"/pdf/{doc_id}/page/1/region?bbox=0,0,10,10")
+    assert r.status_code == 404
+    assert "missing on disk" in r.json()["detail"]
 
 
 def test_query_routes_through_vector_store_axis(db, monkeypatch, tmp_path):

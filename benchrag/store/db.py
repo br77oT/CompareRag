@@ -120,6 +120,20 @@ MIGRATIONS: list[tuple[str, str]] = [
             ADD COLUMN vector_store_id TEXT NOT NULL DEFAULT 'local_qdrant';
         """,
     ),
+    (
+        "0009_documents",
+        # Slice 16: short, stable ``doc_id`` -> source PDF path mapping so
+        # citation hovers can hit ``/pdf/{doc_id}/page/{n}/region`` instead
+        # of leaking the absolute path in the URL. ``source_path`` is the
+        # resolved path written by ``register_document``.
+        """
+        CREATE TABLE IF NOT EXISTS documents (
+            doc_id       TEXT PRIMARY KEY,
+            source_path  TEXT NOT NULL,
+            created_at   REAL NOT NULL
+        );
+        """,
+    ),
 ]
 
 

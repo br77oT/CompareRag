@@ -303,3 +303,54 @@ class TestChunkerRegistry:
             # Round-trip through json to ensure canonical formatting.
             _, cfg = parse_chunker_id(e.id)
             assert json.loads(e.id.split(":", 1)[1]) == cfg
+
+
+class TestBboxPropagation:
+    """Slice 16: chunks inherit ``Section.bbox`` so citation hovers can
+    crop the source PDF region. A section without bbox produces chunks
+    with ``bbox = None`` so legacy ingest paths keep working."""
+
+    def test_structure_chunker_propagates_bbox(self):
+        sections = [
+            Section(
+                heading_path=["S"],
+                text="hello world",
+                page=1,
+                bbox=[10.0, 20.0, 100.0, 50.0],
+            )
+        ]
+        chunks = _make_structure_chunker().chunk(sections)
+        assert chunks[0].bbox == [10.0, 20.0, 100.0, 50.0]
+
+    def test_structure_chunker_bbox_is_none_when_absent(self):
+        sections = [Section(heading_path=["S"], text="hello", page=1)]
+        chunks = _make_structure_chunker().chunk(sections)
+        assert chunks[0].bbox is None
+
+    def test_fixed_chunker_propagates_bbox_from_origin_section(self):
+        sections = [
+            Section(
+                heading_path=["S"],
+                text=" ".join(["w"] * 20),
+                page=1,
+                bbox=[5.0, 5.0, 50.0, 50.0],
+            )
+        ]
+        chunks = FixedTokenChunker(
+            size=10, overlap=0, token_counter=_word_tokens
+        ).chunk(sections)
+        assert all(c.bbox == [5.0, 5.0, 50.0, 50.0] for c in chunks)
+
+    def test_semantic_chunker_propagates_bbox(self):
+        sections = [
+            Section(
+                heading_path=["S"],
+                text="alpha\n\nbeta",
+                page=1,
+                bbox=[1.0, 2.0, 3.0, 4.0],
+            )
+        ]
+        chunks = SemanticChunker(
+            max_tokens=100, token_counter=_word_tokens
+        ).chunk(sections)
+        assert all(c.bbox == [1.0, 2.0, 3.0, 4.0] for c in chunks)

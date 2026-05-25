@@ -15,13 +15,20 @@ from pydantic import BaseModel, Field
 
 
 class Hit(BaseModel):
-    """One retrieved chunk with its score and provenance fields."""
+    """One retrieved chunk with its score and provenance fields.
+
+    Slice 16: ``doc_id`` + ``bbox`` ride along on the payload so the
+    React citation popovers can call ``/pdf/{doc_id}/page/{n}/region``
+    without a second round trip. Both ``None`` for legacy chunks.
+    """
 
     chunk_id: str
     text: str
     score: float
     heading_path: list[str] = Field(default_factory=list)
     page: int | None = None
+    doc_id: str | None = None
+    bbox: list[float] | None = None
 
 
 class StageTiming(BaseModel):
@@ -74,4 +81,6 @@ def hit_from_payload(payload: dict) -> Hit:
         score=float(payload.get("score", 0.0)),
         heading_path=payload.get("heading_path") or [],
         page=payload.get("page"),
+        doc_id=payload.get("doc_id"),
+        bbox=payload.get("bbox"),
     )
