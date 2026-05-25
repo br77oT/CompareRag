@@ -1,7 +1,13 @@
-"""Local BGE embedder. Wraps sentence-transformers for the walking skeleton.
+"""Local BGE embedder via ``sentence-transformers``.
 
-Slice 06 promotes this to an Embedder interface with cloud siblings; for now
-we expose ``embed`` and ``dimension`` directly.
+Wraps :class:`sentence_transformers.SentenceTransformer` behind the
+:class:`~benchrag.embedding.base.Embedder` Protocol. The model is
+lazy-loaded and cached at module scope so multiple ``BGEEmbedder``
+instances pointing at the same model share weights — important because
+slice 06's registry hands out fresh instances per-build.
+
+Tests monkeypatch :func:`_load_bge_model` to avoid downloading real
+weights; production code should never touch that indirection.
 """
 
 from __future__ import annotations
@@ -9,29 +15,32 @@ from __future__ import annotations
 from functools import lru_cache
 
 DEFAULT_MODEL = "BAAI/bge-small-en-v1.5"
-DEFAULT_DIM = 384  # bge-small fixed dimension
 
 
-@lru_cache(maxsize=2)
-def _load(model_name: str):
+@lru_cache(maxsize=4)
+def _load_bge_model(model_name: str):
+    """Lazy-load a sentence-transformers model. Monkeypatched by tests."""
     from sentence_transformers import SentenceTransformer
 
     return SentenceTransformer(model_name)
 
 
 class BGEEmbedder:
+    """Local BGE embedder. Satisfies the :class:`Embedder` Protocol."""
+
     def __init__(self, model_name: str = DEFAULT_MODEL):
         self.model_name = model_name
+        self.embedder_id = f"bge:{model_name}"
         self._dim: int | None = None
 
     @property
     def dimension(self) -> int:
         if self._dim is None:
-            self._dim = _load(self.model_name).get_sentence_embedding_dimension()
+            self._dim = _load_bge_model(self.model_name).get_sentence_embedding_dimension()
         return self._dim
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
-        model = _load(self.model_name)
+        model = _load_bge_model(self.model_name)
         return model.encode(texts, normalize_embeddings=True).tolist()

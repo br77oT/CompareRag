@@ -3,6 +3,7 @@ import {
   api,
   RETRIEVERS,
   type Dataset,
+  type EmbedderEntry,
   type GeneratorEntry,
   type QueryResponse,
   type RetrieverName,
@@ -23,6 +24,8 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
   const [retriever, setRetriever] = useState<RetrieverName>("dense");
   const [generators, setGenerators] = useState<GeneratorEntry[]>([]);
   const [generator, setGenerator] = useState<string>("");
+  const [embedders, setEmbedders] = useState<EmbedderEntry[]>([]);
+  const [embedder, setEmbedder] = useState<string>("");
   const [answer, setAnswer] = useState<QueryResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -49,6 +52,16 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
         // /generators outage shouldn't block the page.
       }
     })();
+    void (async () => {
+      try {
+        const embs = await api.listEmbedders();
+        setEmbedders(embs);
+        const firstAvailable = embs.find((e) => e.available);
+        if (firstAvailable) setEmbedder(firstAvailable.id);
+      } catch {
+        // /embedders outage shouldn't block the page.
+      }
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -58,8 +71,10 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
     setError(null);
     setIngestStatus(null);
     try {
-      const r = await api.ingest(datasetId, pdfPath);
-      setIngestStatus(`ingested ${r.chunks_ingested} chunks into ${r.collection}`);
+      const r = await api.ingest(datasetId, pdfPath, embedder || undefined);
+      setIngestStatus(
+        `ingested ${r.chunks_ingested} chunks into ${r.collection} (embedder: ${r.embedder})`,
+      );
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -123,6 +138,35 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
           <CardTitle>1. Ingest a PDF</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
+          <div>
+            <label
+              htmlFor="embedder"
+              className="block text-xs font-semibold uppercase text-slate-500"
+            >
+              Embedder
+            </label>
+            <select
+              id="embedder"
+              aria-label="embedder"
+              className="mt-1 w-full rounded border border-slate-200 p-2 text-sm"
+              value={embedder}
+              onChange={(e) => setEmbedder(e.target.value)}
+            >
+              {embedders.length === 0 && <option value="">(loading…)</option>}
+              {embedders.map((e) => (
+                <option
+                  key={e.id}
+                  value={e.id}
+                  disabled={!e.available}
+                  title={e.available ? undefined : e.reason}
+                >
+                  {e.available
+                    ? `${e.label} (${e.dimension}d)`
+                    : `${e.label} — ${e.reason}`}
+                </option>
+              ))}
+            </select>
+          </div>
           <Input
             placeholder="/absolute/path/to/file.pdf"
             value={pdfPath}

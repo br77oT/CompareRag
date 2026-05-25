@@ -14,10 +14,12 @@ import pytest
 from benchrag.datasets.service import (
     DatasetNotFoundError,
     DuplicateDatasetNameError,
+    EmbedderMismatchError,
     create_dataset,
     delete_dataset,
     get_dataset,
     list_datasets,
+    set_dataset_embedder,
 )
 from benchrag.store.db import migrate
 
@@ -108,6 +110,31 @@ def test_delete_dataset_removes_row(conn: sqlite3.Connection) -> None:
 def test_delete_dataset_raises_when_missing(conn: sqlite3.Connection) -> None:
     with pytest.raises(DatasetNotFoundError):
         delete_dataset(conn, 12345)
+
+
+def test_set_dataset_embedder_pins_value_on_first_call(conn: sqlite3.Connection) -> None:
+    ds = create_dataset(conn, name="ds", corpus_path="/p")
+    assert ds.embedder == ""
+    set_dataset_embedder(conn, ds.id, "bge:BAAI/bge-small-en-v1.5")
+    refreshed = get_dataset(conn, ds.id)
+    assert refreshed.embedder == "bge:BAAI/bge-small-en-v1.5"
+
+
+def test_set_dataset_embedder_is_idempotent_for_same_value(conn: sqlite3.Connection) -> None:
+    ds = create_dataset(conn, name="ds", corpus_path="/p")
+    set_dataset_embedder(conn, ds.id, "bge:BAAI/bge-small-en-v1.5")
+    # Same call again is a no-op.
+    set_dataset_embedder(conn, ds.id, "bge:BAAI/bge-small-en-v1.5")
+    assert get_dataset(conn, ds.id).embedder == "bge:BAAI/bge-small-en-v1.5"
+
+
+def test_set_dataset_embedder_rejects_change_to_different_embedder(
+    conn: sqlite3.Connection,
+) -> None:
+    ds = create_dataset(conn, name="ds", corpus_path="/p")
+    set_dataset_embedder(conn, ds.id, "bge:BAAI/bge-small-en-v1.5")
+    with pytest.raises(EmbedderMismatchError):
+        set_dataset_embedder(conn, ds.id, "openai:text-embedding-3-small")
 
 
 def test_collection_name_is_stable_per_dataset_id(conn: sqlite3.Connection) -> None:

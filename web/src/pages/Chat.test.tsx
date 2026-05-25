@@ -26,6 +26,7 @@ describe("Chat page", () => {
     mockFetch((url) => {
       if (url === "/api/datasets") return [];
       if (url === "/api/generators") return [];
+      if (url === "/api/embedders") return [];
       return [];
     });
     render(<Chat />);
@@ -42,6 +43,7 @@ describe("Chat page", () => {
         return [{ id: 7, name: "ds-7", corpus_path: "/p", created_at: 1 }];
       }
       if (url === "/api/generators") return [];
+      if (url === "/api/embedders") return [];
       if (url === "/api/datasets/7/query") {
         return {
           answer: "the answer",
@@ -83,6 +85,9 @@ describe("Chat page", () => {
       if (url === "/api/generators") {
         return { ok: true, json: async () => [] };
       }
+      if (url === "/api/embedders") {
+        return { ok: true, json: async () => [] };
+      }
       return {
         ok: true,
         json: async () => ({
@@ -122,6 +127,9 @@ describe("Chat page", () => {
           ok: true,
           json: async () => [{ id: 7, name: "ds-7", corpus_path: "/p", created_at: 1 }],
         };
+      }
+      if (url === "/api/embedders") {
+        return { ok: true, json: async () => [] };
       }
       if (url === "/api/generators") {
         return {
@@ -186,12 +194,97 @@ describe("Chat page", () => {
     expect(body.generator).toBe("openai:gpt-4o-mini");
   });
 
+  it("renders the embedder dropdown, disables unavailable backends, and forwards selection on ingest", async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    globalThis.fetch = vi.fn().mockImplementation(async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      if (url === "/api/datasets") {
+        return {
+          ok: true,
+          json: async () => [{ id: 7, name: "ds-7", corpus_path: "/p", created_at: 1 }],
+        };
+      }
+      if (url === "/api/generators") {
+        return { ok: true, json: async () => [] };
+      }
+      if (url === "/api/embedders") {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: "bge:BAAI/bge-small-en-v1.5",
+              label: "bge:BAAI/bge-small-en-v1.5",
+              available: true,
+              reason: "",
+              dimension: 384,
+            },
+            {
+              id: "openai:text-embedding-3-small",
+              label: "openai:text-embedding-3-small",
+              available: true,
+              reason: "",
+              dimension: 1536,
+            },
+            {
+              id: "cohere:embed-english-v3.0",
+              label: "cohere:embed-english-v3.0",
+              available: false,
+              reason: "set COHERE_API_KEY to enable",
+              dimension: 1024,
+            },
+          ],
+        };
+      }
+      if (url === "/api/datasets/7/ingest") {
+        return {
+          ok: true,
+          json: async () => ({
+            chunks_ingested: 3,
+            collection: "dataset_7",
+            embedder: "openai:text-embedding-3-small",
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    }) as unknown as typeof fetch;
+
+    render(<Chat />);
+    await screen.findByDisplayValue("ds-7");
+
+    // Wait for the embedder dropdown to load (cohere option carries its reason).
+    await screen.findByRole("option", {
+      name: /cohere:embed-english.*COHERE_API_KEY/i,
+    });
+
+    const select = screen.getByLabelText(/^embedder$/i) as HTMLSelectElement;
+    // First available embedder is pre-selected.
+    expect(select.value).toBe("bge:BAAI/bge-small-en-v1.5");
+    // Unavailable backend is disabled in the option list.
+    const cohereOption = screen.getByRole("option", {
+      name: /cohere:embed-english/i,
+    }) as HTMLOptionElement;
+    expect(cohereOption.disabled).toBe(true);
+
+    fireEvent.change(select, { target: { value: "openai:text-embedding-3-small" } });
+    fireEvent.change(screen.getByLabelText(/pdf path/i), {
+      target: { value: "/tmp/x.pdf" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^ingest$/i }));
+
+    await waitFor(() => expect(calls.find((c) => c.url.includes("/ingest"))).toBeTruthy());
+    const ingestCall = calls.find((c) => c.url.includes("/ingest"))!;
+    const body = JSON.parse(ingestCall.init.body as string);
+    expect(body.embedder).toBe("openai:text-embedding-3-small");
+    expect(body.path).toBe("/tmp/x.pdf");
+  });
+
   it("shows a View Trace link with the response trace_id", async () => {
     mockFetch((url) => {
       if (url === "/api/datasets") {
         return [{ id: 7, name: "ds-7", corpus_path: "/p", created_at: 1 }];
       }
       if (url === "/api/generators") return [];
+      if (url === "/api/embedders") return [];
       if (url === "/api/datasets/7/query") {
         return {
           answer: "the answer",

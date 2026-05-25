@@ -1,6 +1,6 @@
 # 06 — Embedder axis: local BGE + OpenAI + Cohere
 
-**Status:** in-progress
+**Status:** done
 **Type:** AFK
 
 ## What to build
@@ -31,12 +31,12 @@ Decisions.
 
 ## Acceptance criteria
 
-- [ ] All three embedder backends embed a known text and produce vectors of
+- [x] All three embedder backends embed a known text and produce vectors of
       the expected dimension
-- [ ] Ingestion records which embedder was used so query-time embedding
+- [x] Ingestion records which embedder was used so query-time embedding
       matches
-- [ ] Missing API keys disable cloud embedders gracefully
-- [ ] Embedder selection is exposed in the ingestion API
+- [x] Missing API keys disable cloud embedders gracefully
+- [x] Embedder selection is exposed in the ingestion API
 
 ## Blocked by
 

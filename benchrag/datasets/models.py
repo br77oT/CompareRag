@@ -10,3 +10,7 @@ class Dataset(BaseModel):
     name: str
     corpus_path: str
     created_at: float
+    # Embedder id this dataset was ingested with (slice 06). Empty string
+    # means "no ingest has happened yet" — the first ingest pins it so
+    # subsequent queries embed identically.
+    embedder: str = ""

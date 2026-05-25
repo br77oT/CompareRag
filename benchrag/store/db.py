@@ -60,6 +60,17 @@ MIGRATIONS: list[tuple[str, str]] = [
         ALTER TABLE traces ADD COLUMN generator TEXT NOT NULL DEFAULT '';
         """,
     ),
+    (
+        "0005_datasets_add_embedder",
+        # Records the Embedder variant used at ingest time (slice 06). Empty
+        # string means "no ingest has happened yet" — the first successful
+        # ingest pins the dataset to a specific embedder so query-time
+        # embedding matches. Slice 07 generalises this to content-addressed
+        # IngestionRuns (one dataset can host multiple embedders).
+        """
+        ALTER TABLE datasets ADD COLUMN embedder TEXT NOT NULL DEFAULT '';
+        """,
+    ),
 ]
 
 

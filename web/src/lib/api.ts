@@ -52,9 +52,18 @@ export type GeneratorEntry = {
   reason: string;
 };
 
+export type EmbedderEntry = {
+  id: string;
+  label: string;
+  available: boolean;
+  reason: string;
+  dimension: number;
+};
+
 export type IngestResponse = {
   chunks_ingested: number;
   collection: string;
+  embedder: string;
 };
 
 export type Dataset = {
@@ -62,6 +71,7 @@ export type Dataset = {
   name: string;
   corpus_path: string;
   created_at: number;
+  embedder: string;
 };
 
 async function request<T>(
@@ -97,10 +107,10 @@ export const api = {
     request<Dataset>("/datasets", { method: "POST", jsonBody: { name, corpus_path } }),
   deleteDataset: (id: number) =>
     request<void>(`/datasets/${id}`, { method: "DELETE" }),
-  ingest: (datasetId: number, path: string) =>
+  ingest: (datasetId: number, path: string, embedder?: string) =>
     request<IngestResponse>(`/datasets/${datasetId}/ingest`, {
       method: "POST",
-      jsonBody: { path },
+      jsonBody: { path, embedder },
     }),
   query: (
     datasetId: number,
@@ -114,4 +124,5 @@ export const api = {
     }),
   getTrace: (id: number) => request<Trace>(`/traces/${id}`),
   listGenerators: () => request<GeneratorEntry[]>("/generators"),
+  listEmbedders: () => request<EmbedderEntry[]>("/embedders"),
 };

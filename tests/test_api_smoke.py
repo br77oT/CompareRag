@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from benchrag.api import datasets as datasets_api
+from benchrag.api import embedders as embedders_api
 from benchrag.api import generators as generators_api
 from benchrag.api import ingest_query
 from benchrag.api import traces as traces_api
@@ -28,6 +29,7 @@ from benchrag.store import qdrant as qdrant_store
 
 class FakeEmbedder:
     dimension = 4
+    embedder_id = "bge:BAAI/bge-small-en-v1.5"
 
     def embed(self, texts):
         # Deterministic, non-normalized — just enough shape for routing.
@@ -49,7 +51,10 @@ def db(monkeypatch) -> sqlite3.Connection:
 
 
 def _install_pipeline_fakes(monkeypatch, retrieved_hits, sparse_hits=None):
-    monkeypatch.setattr(ingest_query, "_embedder", lambda: FakeEmbedder())
+    # Slice 06: the embedder is now built through a registry keyed by id.
+    # Replace the cache lookup so any id resolves to the deterministic fake.
+    ingest_query._embedder_for_id.cache_clear()
+    monkeypatch.setattr(ingest_query, "_embedder_for_id", lambda _id: FakeEmbedder())
     monkeypatch.setattr(document_processor, "parse_pdf", lambda path: _fake_sections())
     monkeypatch.setattr(ingest_query, "parse_pdf", lambda path: _fake_sections())
 
@@ -287,7 +292,8 @@ def test_query_unknown_dataset_returns_404(db):
 
 
 def test_ingest_missing_file_returns_404(db, monkeypatch, tmp_path):
-    monkeypatch.setattr(ingest_query, "_embedder", lambda: FakeEmbedder())
+    ingest_query._embedder_for_id.cache_clear()
+    monkeypatch.setattr(ingest_query, "_embedder_for_id", lambda _id: FakeEmbedder())
     client = TestClient(create_app())
     r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
     ds_id = r.json()["id"]
@@ -400,6 +406,107 @@ def test_query_with_unknown_generator_returns_400(db, monkeypatch, tmp_path):
         json={"question": "q?", "generator": "gemini:nano"},
     )
     # parse_generator_id rejects unknown providers; surfaces as a 400.
+    assert r.status_code == 400, r.text
+
+
+def test_list_embedders_returns_bge_openai_cohere(db, monkeypatch):
+    """Slice 06: GET /embedders returns rows per (provider, model). We stub
+    env so the cloud rows reflect a partial setup (OpenAI yes, Cohere no)."""
+    from benchrag.embedding import registry as emb_registry_module
+
+    monkeypatch.setattr(
+        embedders_api,
+        "EmbedderRegistry",
+        lambda: emb_registry_module.EmbedderRegistry(
+            env={"OPENAI_API_KEY": "sk-x", "COHERE_API_KEY": ""}
+        ),
+    )
+
+    client = TestClient(create_app())
+    r = client.get("/embedders")
+    assert r.status_code == 200, r.text
+    rows = {row["id"]: row for row in r.json()}
+
+    # BGE small + large are always available.
+    assert rows["bge:BAAI/bge-small-en-v1.5"]["available"] is True
+    assert rows["bge:BAAI/bge-small-en-v1.5"]["dimension"] == 384
+    assert rows["bge:BAAI/bge-large-en-v1.5"]["available"] is True
+
+    # Cloud rows reflect the env setup.
+    assert rows["openai:text-embedding-3-small"]["available"] is True
+    assert rows["openai:text-embedding-3-small"]["dimension"] == 1536
+    assert rows["cohere:embed-english-v3.0"]["available"] is False
+    assert "COHERE_API_KEY" in rows["cohere:embed-english-v3.0"]["reason"]
+
+
+def test_ingest_with_embedder_param_pins_dataset_to_that_embedder(
+    db, monkeypatch, tmp_path
+):
+    """Slice 06: a ``embedder`` field on the ingest body pins the dataset."""
+    pdf = tmp_path / "fake.pdf"
+    pdf.write_text("stub")
+    _install_pipeline_fakes(monkeypatch, retrieved_hits=[])
+
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+
+    r = client.post(
+        f"/datasets/{ds_id}/ingest",
+        json={"path": str(pdf), "embedder": "openai:text-embedding-3-small"},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["embedder"] == "openai:text-embedding-3-small"
+
+    # The dataset row records the embedder; GET /datasets/:id surfaces it.
+    r = client.get(f"/datasets/{ds_id}")
+    assert r.json()["embedder"] == "openai:text-embedding-3-small"
+
+
+def test_ingest_with_mismatched_embedder_returns_409(db, monkeypatch, tmp_path):
+    """Slice 06: a dataset is pinned to one embedder. Subsequent ingests with
+    a different embedder fail closed; slice 07 will lift this via content-
+    addressed IngestionRuns."""
+    pdf = tmp_path / "fake.pdf"
+    pdf.write_text("stub")
+    _install_pipeline_fakes(monkeypatch, retrieved_hits=[])
+
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+
+    assert client.post(
+        f"/datasets/{ds_id}/ingest",
+        json={"path": str(pdf), "embedder": "bge:BAAI/bge-small-en-v1.5"},
+    ).status_code == 200
+
+    r = client.post(
+        f"/datasets/{ds_id}/ingest",
+        json={"path": str(pdf), "embedder": "openai:text-embedding-3-small"},
+    )
+    assert r.status_code == 409, r.text
+
+
+def test_ingest_with_unknown_embedder_returns_400(db, monkeypatch, tmp_path):
+    """The registry rejects unknown providers via ``parse_embedder_id``.
+
+    We bypass ``_install_pipeline_fakes`` (which swaps out the registry
+    entirely) so the real id-parsing fires.
+    """
+    pdf = tmp_path / "fake.pdf"
+    pdf.write_text("stub")
+    monkeypatch.setattr(document_processor, "parse_pdf", lambda path: _fake_sections())
+    monkeypatch.setattr(ingest_query, "parse_pdf", lambda path: _fake_sections())
+
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+
+    r = client.post(
+        f"/datasets/{ds_id}/ingest",
+        json={"path": str(pdf), "embedder": "vertex:textembedding-gecko"},
+    )
     assert r.status_code == 400, r.text
 
 

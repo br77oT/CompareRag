@@ -8,6 +8,11 @@ Slice 04 introduces the Retriever strategy axis. Ingestion now writes both
 dense and sparse vectors so any of the four retrievers (dense / bm25 /
 hybrid / hybrid_rerank) can run against the same collection. Queries accept
 a ``retriever`` field.
+
+Slice 06 introduces the Embedder strategy axis. Ingestion takes an
+``embedder`` parameter; the first successful ingest pins the dataset to
+that embedder so query-time embedding matches. ``EmbedderRegistry`` builds
+concrete embedders; missing cloud keys fail closed with a structured 400.
 """
 
 from __future__ import annotations
@@ -21,10 +26,12 @@ from pydantic import BaseModel, Field
 
 from benchrag.datasets.service import (
     DatasetNotFoundError,
+    EmbedderMismatchError,
     collection_name_for,
     get_dataset,
+    set_dataset_embedder,
 )
-from benchrag.embedding.bge import BGEEmbedder
+from benchrag.embedding import Embedder, EmbedderRegistry, EmbeddingError
 from benchrag.generation import (
     GenerationError,
     OllamaGenerationError,
@@ -60,13 +67,26 @@ def _default_generator_id() -> str:
     return f"ollama:{settings.ollama_model}"
 
 
+def _default_embedder_id() -> str:
+    """The fallback embedder id, formed from the local BGE setting."""
+    return f"bge:{settings.embedding_model}"
+
+
 class IngestRequest(BaseModel):
     path: str = Field(..., description="Absolute path to a PDF on disk")
+    embedder: str | None = Field(
+        default=None,
+        description=(
+            "Embedder id (e.g. 'bge:BAAI/bge-small-en-v1.5'). "
+            "Pinned to the dataset on first ingest."
+        ),
+    )
 
 
 class IngestResponse(BaseModel):
     chunks_ingested: int
     collection: str
+    embedder: str
 
 
 class QueryRequest(BaseModel):
@@ -94,9 +114,20 @@ class QueryResponse(BaseModel):
     generator: str
 
 
+@functools.lru_cache(maxsize=8)
+def _embedder_for_id(embedder_id: str) -> Embedder:
+    """Lazy-build and cache an Embedder for a given id.
+
+    Cached across requests so the BGE sentence-transformers model is loaded
+    once. Cloud embedders are cheap to construct but caching keeps the API
+    shape uniform.
+    """
+    return _embedder_registry().build(embedder_id)
+
+
 @functools.lru_cache(maxsize=1)
-def _embedder() -> BGEEmbedder:
-    return BGEEmbedder(settings.embedding_model)
+def _embedder_registry() -> EmbedderRegistry:
+    return EmbedderRegistry()
 
 
 @functools.lru_cache(maxsize=1)
@@ -118,21 +149,19 @@ def _chunker() -> StructureAwareChunker:
     )
 
 
-def _require_dataset(dataset_id: int) -> str:
+def _require_dataset(dataset_id: int):
     try:
-        get_dataset(connect(), dataset_id)
+        return get_dataset(connect(), dataset_id)
     except DatasetNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return collection_name_for(dataset_id)
 
 
-def _build_retriever(name: RetrieverName, collection: str) -> Retriever:
+def _build_retriever(name: RetrieverName, collection: str, embedder: Embedder) -> Retriever:
     """Construct a Retriever instance for ``name`` against ``collection``.
 
     The cross-encoder used by ``hybrid_rerank`` is *not* loaded here; the
     factory is passed in and only invoked on the first ``retrieve`` call.
     """
-    embedder = _embedder()
     encoder = _sparse_encoder()
     dense = DenseRetriever(embedder=embedder, store=qdrant, collection=collection)
     bm25 = BM25Retriever(encoder=encoder, store=qdrant, collection=collection)
@@ -152,9 +181,35 @@ def _build_retriever(name: RetrieverName, collection: str) -> Retriever:
     raise HTTPException(status_code=400, detail=f"unknown retriever: {name}")
 
 
+def _resolve_ingest_embedder_id(dataset, requested: str | None) -> str:
+    """Decide which embedder id this ingest should use.
+
+    Priority: explicit request > dataset's existing pin > default. Mismatch
+    against the existing pin is enforced at write time via
+    :func:`set_dataset_embedder`.
+    """
+    if requested:
+        return requested
+    if dataset.embedder:
+        return dataset.embedder
+    return _default_embedder_id()
+
+
 @router.post("/{dataset_id}/ingest", response_model=IngestResponse)
 def ingest(dataset_id: int, req: IngestRequest) -> IngestResponse:
-    collection = _require_dataset(dataset_id)
+    dataset = _require_dataset(dataset_id)
+    collection = collection_name_for(dataset_id)
+
+    embedder_id = _resolve_ingest_embedder_id(dataset, req.embedder)
+
+    try:
+        embedder = _embedder_for_id(embedder_id)
+    except ValueError as exc:
+        # parse_embedder_id rejected an unknown provider or malformed id.
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except EmbeddingError as exc:
+        # Missing API key, etc.
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     try:
         sections = parse_pdf(req.path)
@@ -165,21 +220,38 @@ def ingest(dataset_id: int, req: IngestRequest) -> IngestResponse:
     if not chunks:
         raise HTTPException(status_code=422, detail="no extractable text in document")
 
-    embedder = _embedder()
+    try:
+        set_dataset_embedder(connect(), dataset_id, embedder_id)
+    except EmbedderMismatchError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
     qdrant.ensure_collection(collection, embedder.dimension)
     dense_vectors = embedder.embed([c.text for c in chunks])
     sparse_vectors = [_sparse_encoder().encode_doc(c.text) for c in chunks]
     qdrant.upsert_chunks(collection, chunks, dense_vectors, sparse_vectors)
 
-    return IngestResponse(chunks_ingested=len(chunks), collection=collection)
+    return IngestResponse(
+        chunks_ingested=len(chunks),
+        collection=collection,
+        embedder=embedder_id,
+    )
 
 
 @router.post("/{dataset_id}/query", response_model=QueryResponse)
 def query(dataset_id: int, req: QueryRequest) -> QueryResponse:
-    collection = _require_dataset(dataset_id)
+    dataset = _require_dataset(dataset_id)
+    collection = collection_name_for(dataset_id)
+
+    # Query-time embedding must match ingest-time embedding. If nothing has
+    # been ingested yet the default is fine — the query will 409 anyway.
+    embedder_id = dataset.embedder or _default_embedder_id()
+    try:
+        embedder = _embedder_for_id(embedder_id)
+    except (ValueError, EmbeddingError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     tracer = Tracer()
-    retriever = _build_retriever(req.retriever, collection)
+    retriever = _build_retriever(req.retriever, collection, embedder)
 
     result: RetrievalResult = retriever.retrieve(
         req.question, k=settings.retrieval_top_k
