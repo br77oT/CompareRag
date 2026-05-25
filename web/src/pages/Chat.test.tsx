@@ -25,6 +25,7 @@ describe("Chat page", () => {
   it("renders ingest and ask sections, requires a dataset", async () => {
     mockFetch((url) => {
       if (url === "/api/datasets") return [];
+      if (url === "/api/generators") return [];
       return [];
     });
     render(<Chat />);
@@ -40,6 +41,7 @@ describe("Chat page", () => {
       if (url === "/api/datasets") {
         return [{ id: 7, name: "ds-7", corpus_path: "/p", created_at: 1 }];
       }
+      if (url === "/api/generators") return [];
       if (url === "/api/datasets/7/query") {
         return {
           answer: "the answer",
@@ -48,6 +50,7 @@ describe("Chat page", () => {
           ],
           trace_id: 42,
           retriever: "dense",
+          generator: "ollama:qwen2.5:7b-instruct",
         };
       }
       return null;
@@ -77,6 +80,9 @@ describe("Chat page", () => {
           json: async () => [{ id: 7, name: "ds-7", corpus_path: "/p", created_at: 1 }],
         };
       }
+      if (url === "/api/generators") {
+        return { ok: true, json: async () => [] };
+      }
       return {
         ok: true,
         json: async () => ({
@@ -84,6 +90,7 @@ describe("Chat page", () => {
           retrieved: [],
           trace_id: 1,
           retriever: "hybrid",
+          generator: "ollama:qwen2.5:7b-instruct",
         }),
       };
     }) as unknown as typeof fetch;
@@ -106,11 +113,85 @@ describe("Chat page", () => {
     expect(body.question).toBe("what?");
   });
 
+  it("renders the generator dropdown, disables unavailable backends, and forwards selection", async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    globalThis.fetch = vi.fn().mockImplementation(async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      if (url === "/api/datasets") {
+        return {
+          ok: true,
+          json: async () => [{ id: 7, name: "ds-7", corpus_path: "/p", created_at: 1 }],
+        };
+      }
+      if (url === "/api/generators") {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: "ollama:qwen2.5:7b-instruct",
+              label: "ollama:qwen2.5:7b-instruct",
+              available: true,
+              reason: "",
+            },
+            {
+              id: "openai:gpt-4o-mini",
+              label: "openai:gpt-4o-mini",
+              available: true,
+              reason: "",
+            },
+            {
+              id: "anthropic:claude-haiku-4-5",
+              label: "anthropic:claude-haiku-4-5",
+              available: false,
+              reason: "set ANTHROPIC_API_KEY to enable",
+            },
+          ],
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          answer: "ok",
+          retrieved: [],
+          trace_id: 1,
+          retriever: "dense",
+          generator: "openai:gpt-4o-mini",
+        }),
+      };
+    }) as unknown as typeof fetch;
+
+    render(<Chat />);
+    await screen.findByDisplayValue("ds-7");
+    // Wait for generators to load (anthropic option appears with its reason).
+    await screen.findByRole("option", {
+      name: /anthropic:claude-haiku.*ANTHROPIC_API_KEY/i,
+    });
+
+    const select = screen.getByLabelText(/^generator$/i) as HTMLSelectElement;
+    // First available generator is pre-selected.
+    expect(select.value).toBe("ollama:qwen2.5:7b-instruct");
+    // Unavailable backend is disabled in the option list.
+    const anthropicOption = screen.getByRole("option", {
+      name: /anthropic:claude-haiku/i,
+    }) as HTMLOptionElement;
+    expect(anthropicOption.disabled).toBe(true);
+
+    fireEvent.change(select, { target: { value: "openai:gpt-4o-mini" } });
+    fireEvent.change(screen.getByLabelText(/question/i), { target: { value: "what?" } });
+    fireEvent.click(screen.getByRole("button", { name: /^ask$/i }));
+
+    await waitFor(() => expect(calls.find((c) => c.url.includes("/query"))).toBeTruthy());
+    const queryCall = calls.find((c) => c.url.includes("/query"))!;
+    const body = JSON.parse(queryCall.init.body as string);
+    expect(body.generator).toBe("openai:gpt-4o-mini");
+  });
+
   it("shows a View Trace link with the response trace_id", async () => {
     mockFetch((url) => {
       if (url === "/api/datasets") {
         return [{ id: 7, name: "ds-7", corpus_path: "/p", created_at: 1 }];
       }
+      if (url === "/api/generators") return [];
       if (url === "/api/datasets/7/query") {
         return {
           answer: "the answer",
@@ -119,6 +200,7 @@ describe("Chat page", () => {
           ],
           trace_id: 99,
           retriever: "dense",
+          generator: "ollama:qwen2.5:7b-instruct",
         };
       }
       return null;

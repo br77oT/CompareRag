@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from benchrag.api import datasets as datasets_api
+from benchrag.api import generators as generators_api
 from benchrag.api import ingest_query
 from benchrag.api import traces as traces_api
 from benchrag.datasets.service import collection_name_for
@@ -201,6 +202,9 @@ def test_query_writes_trace_with_per_substage_timings(db, monkeypatch, tmp_path)
     assert trace["answer"] == "stub answer"
     # Slice 04: Trace records the retriever variant used.
     assert trace["retriever"] == "dense"
+    # Slice 05: Trace records the generator variant used; default is the
+    # local Ollama model from settings.
+    assert trace["generator"].startswith("ollama:")
 
 
 def test_query_with_bm25_retriever_uses_sparse_search_and_records_provenance(
@@ -298,6 +302,105 @@ def test_query_with_no_documents_returns_409(db, monkeypatch, tmp_path):
     ds_id = r.json()["id"]
     r = client.post(f"/datasets/{ds_id}/query", json={"question": "anything?"})
     assert r.status_code == 409
+
+
+def test_list_generators_returns_three_providers(db, monkeypatch):
+    """Slice 05: GET /generators returns one row per (provider, model) the UI
+    can route to. We stub env + local-Ollama tags so the test is hermetic."""
+    from benchrag.generation import registry as registry_module
+
+    # Force a fresh registry that sees: openai key present, anthropic missing,
+    # local Ollama with no models pulled.
+    monkeypatch.setattr(registry_module, "list_ollama_models", lambda **_: [])
+    monkeypatch.setattr(
+        generators_api,
+        "ProviderRegistry",
+        lambda: registry_module.ProviderRegistry(
+            env={"OPENAI_API_KEY": "sk-xxx", "ANTHROPIC_API_KEY": ""},
+            ollama_tags=lambda: [],
+        ),
+    )
+
+    client = TestClient(create_app())
+    r = client.get("/generators")
+    assert r.status_code == 200, r.text
+    rows = {row["id"]: row for row in r.json()}
+    # Catalogue covers at least one model per provider.
+    ollama_rows = [g for g in rows if g.startswith("ollama:")]
+    assert ollama_rows, "expected an ollama:<model> row"
+    # Local Ollama has no models pulled -> ollama entry unavailable with a
+    # remediation hint.
+    assert rows[ollama_rows[0]]["available"] is False
+    assert "ollama pull" in rows[ollama_rows[0]]["reason"]
+
+    assert rows["openai:gpt-4o-mini"]["available"] is True
+    assert rows["anthropic:claude-haiku-4-5"]["available"] is False
+    assert "ANTHROPIC_API_KEY" in rows["anthropic:claude-haiku-4-5"]["reason"]
+
+
+def test_query_with_cloud_generator_routes_through_provider_registry(db, monkeypatch, tmp_path):
+    """Slice 05: a ``generator: openai:...`` query body builds an OpenAI
+    generator and the resulting Trace records the cloud generator id."""
+    from benchrag.generation import GeneratedResponse
+
+    hits = [{"chunk_id": "c_1", "text": "hello", "score": 0.9, "heading_path": [], "page": 1}]
+    _install_pipeline_fakes(monkeypatch, hits)
+
+    # Inject a fake Generator whose chat() returns a deterministic response.
+    class FakeOpenAIGenerator:
+        generator_id = "openai:gpt-4o-mini"
+
+        def chat(self, messages, **_kw):
+            return GeneratedResponse(
+                answer="cloud answer",
+                model="gpt-4o-mini",
+                generator_id=self.generator_id,
+                prompt_tokens=12,
+                completion_tokens=3,
+            )
+
+    class FakeRegistry:
+        def build(self, generator_id):
+            assert generator_id == "openai:gpt-4o-mini"
+            return FakeOpenAIGenerator()
+
+    ingest_query._provider_registry.cache_clear()
+    monkeypatch.setattr(ingest_query, "_provider_registry", lambda: FakeRegistry())
+    # The test fakes also patch ingest_query.chat to a stub answer; only the
+    # default-generator path hits it, so the cloud path should not call it.
+
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+
+    r = client.post(
+        f"/datasets/{ds_id}/query",
+        json={"question": "q?", "generator": "openai:gpt-4o-mini"},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["answer"] == "cloud answer"
+    assert body["generator"] == "openai:gpt-4o-mini"
+
+    trace = client.get(f"/traces/{body['trace_id']}").json()
+    assert trace["generator"] == "openai:gpt-4o-mini"
+    assert trace["prompt_tokens"] == 12
+    assert trace["completion_tokens"] == 3
+
+
+def test_query_with_unknown_generator_returns_400(db, monkeypatch, tmp_path):
+    _install_pipeline_fakes(monkeypatch, retrieved_hits=[
+        {"chunk_id": "c_1", "text": "h", "score": 0.9, "heading_path": [], "page": 1}
+    ])
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+    r = client.post(
+        f"/datasets/{ds_id}/query",
+        json={"question": "q?", "generator": "gemini:nano"},
+    )
+    # parse_generator_id rejects unknown providers; surfaces as a 400.
+    assert r.status_code == 400, r.text
 
 
 def test_delete_dataset_cleans_up_qdrant_collection(db, monkeypatch, tmp_path):

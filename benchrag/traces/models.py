@@ -32,3 +32,7 @@ class Trace(BaseModel):
     # Which Retriever variant produced ``retrieval_results`` (slice 04).
     # "dense" is the default for backwards compatibility.
     retriever: str = "dense"
+    # Which Generator backend produced ``answer`` (slice 05). Format is
+    # ``"<provider>:<model>"`` (e.g. ``"ollama:qwen2.5:7b-instruct"``).
+    # Empty for rows written before slice 05.
+    generator: str = ""

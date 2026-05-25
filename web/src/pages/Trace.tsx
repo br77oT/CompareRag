@@ -63,6 +63,13 @@ export function Trace({ traceId, onBack }: Props) {
           <CardTitle>
             Stage timeline ({totalMs} ms total) — retriever:{" "}
             <span className="font-mono text-xs">{trace.retriever}</span>
+            {trace.generator && (
+              <>
+                {" "}
+                · generator:{" "}
+                <span className="font-mono text-xs">{trace.generator}</span>
+              </>
+            )}
           </CardTitle>
         </CardHeader>
         <CardContent>

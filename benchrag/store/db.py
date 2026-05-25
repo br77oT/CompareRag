@@ -51,6 +51,15 @@ MIGRATIONS: list[tuple[str, str]] = [
         ALTER TABLE traces ADD COLUMN retriever TEXT NOT NULL DEFAULT 'dense';
         """,
     ),
+    (
+        "0004_traces_add_generator",
+        # Records the Generator variant used for the query (slice 05).
+        # Empty-string default keeps the migration safe; new rows always
+        # write a real value.
+        """
+        ALTER TABLE traces ADD COLUMN generator TEXT NOT NULL DEFAULT '';
+        """,
+    ),
 ]
 
 

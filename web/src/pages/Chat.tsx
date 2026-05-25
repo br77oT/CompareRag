@@ -3,6 +3,7 @@ import {
   api,
   RETRIEVERS,
   type Dataset,
+  type GeneratorEntry,
   type QueryResponse,
   type RetrieverName,
 } from "@/lib/api";
@@ -20,6 +21,8 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
   const [pdfPath, setPdfPath] = useState("");
   const [question, setQuestion] = useState("");
   const [retriever, setRetriever] = useState<RetrieverName>("dense");
+  const [generators, setGenerators] = useState<GeneratorEntry[]>([]);
+  const [generator, setGenerator] = useState<string>("");
   const [answer, setAnswer] = useState<QueryResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -33,6 +36,17 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
         if (list.length > 0 && datasetId === null) setDatasetId(list[0].id);
       } catch (e: unknown) {
         setError(e instanceof Error ? e.message : String(e));
+      }
+    })();
+    void (async () => {
+      try {
+        const gens = await api.listGenerators();
+        setGenerators(gens);
+        // Pick the first available generator as the default.
+        const firstAvailable = gens.find((g) => g.available);
+        if (firstAvailable) setGenerator(firstAvailable.id);
+      } catch {
+        // /generators outage shouldn't block the page.
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -59,7 +73,14 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
     setError(null);
     setAnswer(null);
     try {
-      setAnswer(await api.query(datasetId, question, retriever));
+      setAnswer(
+        await api.query(
+          datasetId,
+          question,
+          retriever,
+          generator || undefined,
+        ),
+      );
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -120,26 +141,57 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
           <CardTitle>2. Ask a question</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          <div>
-            <label
-              htmlFor="retriever"
-              className="block text-xs font-semibold uppercase text-slate-500"
-            >
-              Retriever
-            </label>
-            <select
-              id="retriever"
-              aria-label="retriever"
-              className="mt-1 w-full rounded border border-slate-200 p-2 text-sm"
-              value={retriever}
-              onChange={(e) => setRetriever(e.target.value as RetrieverName)}
-            >
-              {RETRIEVERS.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.label}
-                </option>
-              ))}
-            </select>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label
+                htmlFor="retriever"
+                className="block text-xs font-semibold uppercase text-slate-500"
+              >
+                Retriever
+              </label>
+              <select
+                id="retriever"
+                aria-label="retriever"
+                className="mt-1 w-full rounded border border-slate-200 p-2 text-sm"
+                value={retriever}
+                onChange={(e) => setRetriever(e.target.value as RetrieverName)}
+              >
+                {RETRIEVERS.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label
+                htmlFor="generator"
+                className="block text-xs font-semibold uppercase text-slate-500"
+              >
+                Generator
+              </label>
+              <select
+                id="generator"
+                aria-label="generator"
+                className="mt-1 w-full rounded border border-slate-200 p-2 text-sm"
+                value={generator}
+                onChange={(e) => setGenerator(e.target.value)}
+              >
+                {generators.length === 0 && (
+                  <option value="">(loading…)</option>
+                )}
+                {generators.map((g) => (
+                  <option
+                    key={g.id}
+                    value={g.id}
+                    disabled={!g.available}
+                    title={g.available ? undefined : g.reason}
+                  >
+                    {g.available ? g.label : `${g.label} — ${g.reason}`}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
           <Input
             placeholder="What does the document say about …?"

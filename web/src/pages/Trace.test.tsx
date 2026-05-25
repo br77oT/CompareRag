@@ -34,6 +34,7 @@ describe("Trace page", () => {
       answer: "the answer",
       created_at: 1.846,
       retriever: "dense",
+      generator: "openai:gpt-4o-mini",
     });
 
     render(<Trace traceId={42} />);
@@ -49,6 +50,9 @@ describe("Trace page", () => {
     // Slice 04: Trace shows which retriever was used.
     expect(screen.getByText(/retriever:/i)).toBeInTheDocument();
     expect(screen.getByText("dense")).toBeInTheDocument();
+    // Slice 05: Trace shows which generator was used.
+    expect(screen.getByText(/generator:/i)).toBeInTheDocument();
+    expect(screen.getByText("openai:gpt-4o-mini")).toBeInTheDocument();
     // Retrieval scores
     expect(screen.getByText("c_x")).toBeInTheDocument();
     expect(screen.getByText("0.870")).toBeInTheDocument();

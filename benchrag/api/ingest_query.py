@@ -25,7 +25,12 @@ from benchrag.datasets.service import (
     get_dataset,
 )
 from benchrag.embedding.bge import BGEEmbedder
-from benchrag.generation.ollama import OllamaGenerationError, chat
+from benchrag.generation import (
+    GenerationError,
+    OllamaGenerationError,
+    ProviderRegistry,
+    chat,
+)
 from benchrag.ingestion.chunker import StructureAwareChunker
 from benchrag.ingestion.document_processor import parse_pdf
 from benchrag.retrieval import (
@@ -50,6 +55,11 @@ router = APIRouter(prefix="/datasets")
 RetrieverName = Literal["dense", "bm25", "hybrid", "hybrid_rerank"]
 
 
+def _default_generator_id() -> str:
+    """The fallback generator id, formed from the local Ollama model setting."""
+    return f"ollama:{settings.ollama_model}"
+
+
 class IngestRequest(BaseModel):
     path: str = Field(..., description="Absolute path to a PDF on disk")
 
@@ -62,6 +72,10 @@ class IngestResponse(BaseModel):
 class QueryRequest(BaseModel):
     question: str
     retriever: RetrieverName = "dense"
+    generator: str | None = Field(
+        default=None,
+        description="Generator id (e.g. 'ollama:qwen2.5:7b-instruct'). Falls back to local Ollama.",
+    )
 
 
 class RetrievedChunk(BaseModel):
@@ -77,11 +91,17 @@ class QueryResponse(BaseModel):
     retrieved: list[RetrievedChunk]
     trace_id: int
     retriever: RetrieverName
+    generator: str
 
 
 @functools.lru_cache(maxsize=1)
 def _embedder() -> BGEEmbedder:
     return BGEEmbedder(settings.embedding_model)
+
+
+@functools.lru_cache(maxsize=1)
+def _provider_registry() -> ProviderRegistry:
+    return ProviderRegistry()
 
 
 @functools.lru_cache(maxsize=1)
@@ -181,23 +201,30 @@ def query(dataset_id: int, req: QueryRequest) -> QueryResponse:
     if not hits:
         raise HTTPException(status_code=409, detail="no documents ingested yet")
 
+    generator_id = req.generator or _default_generator_id()
     prompt = _build_prompt(req.question, hits)
+    messages = [
+        {"role": "system", "content": _SYSTEM_PROMPT},
+        {"role": "user", "content": prompt},
+    ]
     try:
         with tracer.stage("generate"):
-            out = chat(
-                messages=[
-                    {"role": "system", "content": _SYSTEM_PROMPT},
-                    {"role": "user", "content": prompt},
-                ]
-            )
+            out = _generate(generator_id, messages)
     except OllamaGenerationError as exc:
+        # Distinguish missing-model (502 is misleading; the operator can fix
+        # this themselves) from real Ollama HTTP failures.
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except ValueError as exc:
+        # parse_generator_id raised — unknown provider / malformed id.
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except GenerationError as exc:
+        # Cloud generator builds (missing key) and HTTP failures end up here.
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    usage = out.get("usage") or {}
     tracer.retrieval_results = hits
     tracer.prompt = prompt
-    tracer.prompt_tokens = int(usage.get("prompt_tokens") or 0)
-    tracer.completion_tokens = int(usage.get("completion_tokens") or 0)
+    tracer.prompt_tokens = out["prompt_tokens"]
+    tracer.completion_tokens = out["completion_tokens"]
     tracer.answer = out["answer"]
 
     trace = save_trace(
@@ -210,6 +237,7 @@ def query(dataset_id: int, req: QueryRequest) -> QueryResponse:
         completion_tokens=tracer.completion_tokens,
         answer=tracer.answer,
         retriever=result.retriever,
+        generator=out["generator_id"],
     )
 
     return QueryResponse(
@@ -226,7 +254,35 @@ def query(dataset_id: int, req: QueryRequest) -> QueryResponse:
         ],
         trace_id=trace.id,
         retriever=result.retriever,
+        generator=out["generator_id"],
     )
+
+
+def _generate(generator_id: str, messages: list[dict]) -> dict:
+    """Route ``messages`` to the right Generator and return a dict.
+
+    Returns ``{"answer", "prompt_tokens", "completion_tokens", "generator_id"}``.
+    The "ollama:<default>" path delegates to the slice-01 ``chat`` helper so
+    existing tests that monkeypatch ``ingest_query.chat`` keep working; other
+    generator ids go through the :class:`ProviderRegistry`.
+    """
+    if generator_id == _default_generator_id():
+        out = chat(messages)
+        usage = out.get("usage") or {}
+        return {
+            "answer": out["answer"],
+            "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+            "completion_tokens": int(usage.get("completion_tokens") or 0),
+            "generator_id": f"ollama:{out.get('model', settings.ollama_model)}",
+        }
+    gen = _provider_registry().build(generator_id)
+    resp = gen.chat(messages)
+    return {
+        "answer": resp.answer,
+        "prompt_tokens": resp.prompt_tokens,
+        "completion_tokens": resp.completion_tokens,
+        "generator_id": resp.generator_id,
+    }
 
 
 _SYSTEM_PROMPT = (

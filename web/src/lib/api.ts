@@ -22,6 +22,7 @@ export type QueryResponse = {
   retrieved: RetrievedChunk[];
   trace_id: number;
   retriever: RetrieverName;
+  generator: string;
 };
 
 export type TraceStage = {
@@ -41,6 +42,14 @@ export type Trace = {
   answer: string;
   created_at: number;
   retriever: RetrieverName;
+  generator: string;
+};
+
+export type GeneratorEntry = {
+  id: string;
+  label: string;
+  available: boolean;
+  reason: string;
 };
 
 export type IngestResponse = {
@@ -93,10 +102,16 @@ export const api = {
       method: "POST",
       jsonBody: { path },
     }),
-  query: (datasetId: number, question: string, retriever: RetrieverName = "dense") =>
+  query: (
+    datasetId: number,
+    question: string,
+    retriever: RetrieverName = "dense",
+    generator?: string,
+  ) =>
     request<QueryResponse>(`/datasets/${datasetId}/query`, {
       method: "POST",
-      jsonBody: { question, retriever },
+      jsonBody: { question, retriever, generator },
     }),
   getTrace: (id: number) => request<Trace>(`/traces/${id}`),
+  listGenerators: () => request<GeneratorEntry[]>("/generators"),
 };
