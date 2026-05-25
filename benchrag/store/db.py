@@ -42,6 +42,15 @@ MIGRATIONS: list[tuple[str, str]] = [
         CREATE INDEX IF NOT EXISTS idx_traces_dataset_id ON traces(dataset_id);
         """,
     ),
+    (
+        "0003_traces_add_retriever",
+        # Records the Retriever variant used for the query (slice 04).
+        # Default "dense" matches the slice-01 behaviour for any rows that
+        # predate this column.
+        """
+        ALTER TABLE traces ADD COLUMN retriever TEXT NOT NULL DEFAULT 'dense';
+        """,
+    ),
 ]
 
 

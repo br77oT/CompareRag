@@ -8,10 +8,20 @@ export type RetrievedChunk = {
   page: number | null;
 };
 
+export type RetrieverName = "dense" | "bm25" | "hybrid" | "hybrid_rerank";
+
+export const RETRIEVERS: { id: RetrieverName; label: string }[] = [
+  { id: "dense", label: "Dense" },
+  { id: "bm25", label: "BM25" },
+  { id: "hybrid", label: "Hybrid (RRF)" },
+  { id: "hybrid_rerank", label: "Hybrid + Rerank" },
+];
+
 export type QueryResponse = {
   answer: string;
   retrieved: RetrievedChunk[];
   trace_id: number;
+  retriever: RetrieverName;
 };
 
 export type TraceStage = {
@@ -30,6 +40,7 @@ export type Trace = {
   completion_tokens: number;
   answer: string;
   created_at: number;
+  retriever: RetrieverName;
 };
 
 export type IngestResponse = {
@@ -82,10 +93,10 @@ export const api = {
       method: "POST",
       jsonBody: { path },
     }),
-  query: (datasetId: number, question: string) =>
+  query: (datasetId: number, question: string, retriever: RetrieverName = "dense") =>
     request<QueryResponse>(`/datasets/${datasetId}/query`, {
       method: "POST",
-      jsonBody: { question },
+      jsonBody: { question, retriever },
     }),
   getTrace: (id: number) => request<Trace>(`/traces/${id}`),
 };

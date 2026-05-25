@@ -1,5 +1,11 @@
 import { useEffect, useState } from "react";
-import { api, type Dataset, type QueryResponse } from "@/lib/api";
+import {
+  api,
+  RETRIEVERS,
+  type Dataset,
+  type QueryResponse,
+  type RetrieverName,
+} from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -13,6 +19,7 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
   const [datasetId, setDatasetId] = useState<number | null>(null);
   const [pdfPath, setPdfPath] = useState("");
   const [question, setQuestion] = useState("");
+  const [retriever, setRetriever] = useState<RetrieverName>("dense");
   const [answer, setAnswer] = useState<QueryResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -52,7 +59,7 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
     setError(null);
     setAnswer(null);
     try {
-      setAnswer(await api.query(datasetId, question));
+      setAnswer(await api.query(datasetId, question, retriever));
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -113,6 +120,27 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
           <CardTitle>2. Ask a question</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
+          <div>
+            <label
+              htmlFor="retriever"
+              className="block text-xs font-semibold uppercase text-slate-500"
+            >
+              Retriever
+            </label>
+            <select
+              id="retriever"
+              aria-label="retriever"
+              className="mt-1 w-full rounded border border-slate-200 p-2 text-sm"
+              value={retriever}
+              onChange={(e) => setRetriever(e.target.value as RetrieverName)}
+            >
+              {RETRIEVERS.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.label}
+                </option>
+              ))}
+            </select>
+          </div>
           <Input
             placeholder="What does the document say about …?"
             value={question}

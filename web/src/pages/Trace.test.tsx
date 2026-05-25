@@ -22,7 +22,7 @@ describe("Trace page", () => {
       dataset_id: 1,
       stages: [
         { stage_name: "embed_query", started_at: 1.0, duration_ms: 12 },
-        { stage_name: "retrieve", started_at: 1.012, duration_ms: 34 },
+        { stage_name: "dense_search", started_at: 1.012, duration_ms: 34 },
         { stage_name: "generate", started_at: 1.046, duration_ms: 800 },
       ],
       retrieval_results: [
@@ -33,18 +33,22 @@ describe("Trace page", () => {
       completion_tokens: 30,
       answer: "the answer",
       created_at: 1.846,
+      retriever: "dense",
     });
 
     render(<Trace traceId={42} />);
 
     await waitFor(() => expect(screen.getByText(/Trace #42/i)).toBeInTheDocument());
     expect(screen.getByText("embed_query")).toBeInTheDocument();
-    expect(screen.getByText("retrieve")).toBeInTheDocument();
+    expect(screen.getByText("dense_search")).toBeInTheDocument();
     expect(screen.getByText("generate")).toBeInTheDocument();
     expect(screen.getByText("12 ms")).toBeInTheDocument();
     expect(screen.getByText("34 ms")).toBeInTheDocument();
     expect(screen.getByText("800 ms")).toBeInTheDocument();
     expect(screen.getByText(/846 ms total/)).toBeInTheDocument();
+    // Slice 04: Trace shows which retriever was used.
+    expect(screen.getByText(/retriever:/i)).toBeInTheDocument();
+    expect(screen.getByText("dense")).toBeInTheDocument();
     // Retrieval scores
     expect(screen.getByText("c_x")).toBeInTheDocument();
     expect(screen.getByText("0.870")).toBeInTheDocument();

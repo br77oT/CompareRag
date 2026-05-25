@@ -29,3 +29,6 @@ class Trace(BaseModel):
     completion_tokens: int = 0
     answer: str = ""
     created_at: float
+    # Which Retriever variant produced ``retrieval_results`` (slice 04).
+    # "dense" is the default for backwards compatibility.
+    retriever: str = "dense"

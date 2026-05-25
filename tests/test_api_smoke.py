@@ -47,7 +47,7 @@ def db(monkeypatch) -> sqlite3.Connection:
     conn.close()
 
 
-def _install_pipeline_fakes(monkeypatch, retrieved_hits):
+def _install_pipeline_fakes(monkeypatch, retrieved_hits, sparse_hits=None):
     monkeypatch.setattr(ingest_query, "_embedder", lambda: FakeEmbedder())
     monkeypatch.setattr(document_processor, "parse_pdf", lambda path: _fake_sections())
     monkeypatch.setattr(ingest_query, "parse_pdf", lambda path: _fake_sections())
@@ -55,17 +55,23 @@ def _install_pipeline_fakes(monkeypatch, retrieved_hits):
     upserted: dict[str, dict] = {}
 
     def fake_ensure(name, dim):
-        upserted.setdefault(name, {"dim": dim, "chunks": []})
+        upserted.setdefault(name, {"dim": dim, "chunks": [], "sparse": []})
 
-    def fake_upsert(name, chunks, vectors):
+    def fake_upsert(name, chunks, dense_vectors, sparse_vectors=None):
         upserted[name]["chunks"].extend(chunks)
+        if sparse_vectors is not None:
+            upserted[name]["sparse"].extend(sparse_vectors)
 
-    def fake_search(name, qvec, k):
+    def fake_search_dense(name, qvec, k):
         return retrieved_hits[:k]
+
+    def fake_search_sparse(name, sparse_vec, k):
+        return (sparse_hits if sparse_hits is not None else retrieved_hits)[:k]
 
     monkeypatch.setattr(qdrant_store, "ensure_collection", fake_ensure)
     monkeypatch.setattr(qdrant_store, "upsert_chunks", fake_upsert)
-    monkeypatch.setattr(qdrant_store, "search_dense", fake_search)
+    monkeypatch.setattr(qdrant_store, "search_dense", fake_search_dense)
+    monkeypatch.setattr(qdrant_store, "search_sparse", fake_search_sparse)
 
     monkeypatch.setattr(
         ollama_gen,
@@ -153,6 +159,8 @@ def test_ingest_then_query_round_trip_under_dataset(db, monkeypatch, tmp_path):
     assert body["collection"] == collection_name_for(ds_id)
     # Confirms a per-dataset Qdrant collection was created.
     assert collection_name_for(ds_id) in upserted
+    # Slice 04: ingestion writes sparse vectors alongside dense ones.
+    assert len(upserted[collection_name_for(ds_id)]["sparse"]) == body["chunks_ingested"]
 
     r = client.post(f"/datasets/{ds_id}/query", json={"question": "what?"})
     assert r.status_code == 200, r.text
@@ -161,9 +169,12 @@ def test_ingest_then_query_round_trip_under_dataset(db, monkeypatch, tmp_path):
     assert body["retrieved"][0]["chunk_id"] == "c_1"
     # Slice 03: every query writes a Trace row and surfaces its id.
     assert isinstance(body["trace_id"], int) and body["trace_id"] > 0
+    # Slice 04: default retriever surfaces in the response and Trace.
+    assert body["retriever"] == "dense"
 
 
-def test_query_writes_trace_with_embed_retrieve_generate_stages(db, monkeypatch, tmp_path):
+def test_query_writes_trace_with_per_substage_timings(db, monkeypatch, tmp_path):
+    """Slice 04: retriever sub-stages (embed_query, dense_search, ...) land on the Trace."""
     hits = [{"chunk_id": "c_1", "text": "hello world", "score": 0.9, "heading_path": [], "page": 1}]
     _install_pipeline_fakes(monkeypatch, hits)
 
@@ -180,13 +191,77 @@ def test_query_writes_trace_with_embed_retrieve_generate_stages(db, monkeypatch,
     assert trace["id"] == trace_id
     assert trace["dataset_id"] == ds_id
     stage_names = [s["stage_name"] for s in trace["stages"]]
-    assert stage_names == ["embed_query", "retrieve", "generate"]
+    # Dense retriever produces these two sub-stages; then generate.
+    assert stage_names == ["embed_query", "dense_search", "generate"]
     for s in trace["stages"]:
         assert s["duration_ms"] >= 0
         assert "started_at" in s
     assert trace["retrieval_results"][0]["chunk_id"] == "c_1"
     assert "Question: what?" in trace["prompt"]
     assert trace["answer"] == "stub answer"
+    # Slice 04: Trace records the retriever variant used.
+    assert trace["retriever"] == "dense"
+
+
+def test_query_with_bm25_retriever_uses_sparse_search_and_records_provenance(
+    db, monkeypatch, tmp_path
+):
+    sparse_hits = [
+        {"chunk_id": "c_bm25", "text": "lexical hit", "score": 3.4, "heading_path": [], "page": 2}
+    ]
+    _install_pipeline_fakes(monkeypatch, retrieved_hits=[], sparse_hits=sparse_hits)
+
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+
+    r = client.post(
+        f"/datasets/{ds_id}/query",
+        json={"question": "lexical?", "retriever": "bm25"},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["retriever"] == "bm25"
+    assert body["retrieved"][0]["chunk_id"] == "c_bm25"
+
+    trace = client.get(f"/traces/{body['trace_id']}").json()
+    stage_names = [s["stage_name"] for s in trace["stages"]]
+    assert "encode_sparse" in stage_names
+    assert "sparse_search" in stage_names
+    assert trace["retriever"] == "bm25"
+
+
+def test_query_with_hybrid_retriever_blends_dense_and_sparse(db, monkeypatch, tmp_path):
+    dense_hits = [
+        {"chunk_id": "c_d", "text": "d", "score": 0.9, "heading_path": [], "page": 1},
+        {"chunk_id": "c_both", "text": "both", "score": 0.8, "heading_path": [], "page": 1},
+    ]
+    sparse_hits = [
+        {"chunk_id": "c_both", "text": "both", "score": 4.0, "heading_path": [], "page": 1},
+        {"chunk_id": "c_s", "text": "s", "score": 3.0, "heading_path": [], "page": 1},
+    ]
+    _install_pipeline_fakes(monkeypatch, retrieved_hits=dense_hits, sparse_hits=sparse_hits)
+
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+
+    r = client.post(
+        f"/datasets/{ds_id}/query",
+        json={"question": "fuse?", "retriever": "hybrid"},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["retriever"] == "hybrid"
+    retrieved_ids = {h["chunk_id"] for h in body["retrieved"]}
+    # c_both appears in both rankings, so RRF places it first.
+    assert body["retrieved"][0]["chunk_id"] == "c_both"
+    assert retrieved_ids == {"c_d", "c_both", "c_s"}
+
+    trace = client.get(f"/traces/{body['trace_id']}").json()
+    stage_names = [s["stage_name"] for s in trace["stages"]]
+    assert "fuse" in stage_names
+    assert trace["retriever"] == "hybrid"
 
 
 def test_get_trace_returns_404_for_unknown_id(db):

@@ -3,11 +3,17 @@
 Both endpoints accept ``dataset_id`` as a path parameter. Slice 02 maps a
 dataset 1:1 to a Qdrant collection; slice 07 generalises this to
 content-addressed collections across the (parser, chunker, embedder) tuple.
+
+Slice 04 introduces the Retriever strategy axis. Ingestion now writes both
+dense and sparse vectors so any of the four retrievers (dense / bm25 /
+hybrid / hybrid_rerank) can run against the same collection. Queries accept
+a ``retriever`` field.
 """
 
 from __future__ import annotations
 
 import functools
+from typing import Literal
 
 import tiktoken
 from fastapi import APIRouter, HTTPException
@@ -22,6 +28,16 @@ from benchrag.embedding.bge import BGEEmbedder
 from benchrag.generation.ollama import OllamaGenerationError, chat
 from benchrag.ingestion.chunker import StructureAwareChunker
 from benchrag.ingestion.document_processor import parse_pdf
+from benchrag.retrieval import (
+    BM25Retriever,
+    DenseRetriever,
+    HashedBM25Encoder,
+    HybridRerankRetriever,
+    HybridRetriever,
+    RetrievalResult,
+    Retriever,
+)
+from benchrag.retrieval.rerank import default_bge_reranker_factory
 from benchrag.settings import settings
 from benchrag.store import qdrant
 from benchrag.store.db import connect
@@ -29,6 +45,9 @@ from benchrag.traces.service import save_trace
 from benchrag.traces.tracer import Tracer
 
 router = APIRouter(prefix="/datasets")
+
+
+RetrieverName = Literal["dense", "bm25", "hybrid", "hybrid_rerank"]
 
 
 class IngestRequest(BaseModel):
@@ -42,6 +61,7 @@ class IngestResponse(BaseModel):
 
 class QueryRequest(BaseModel):
     question: str
+    retriever: RetrieverName = "dense"
 
 
 class RetrievedChunk(BaseModel):
@@ -56,11 +76,17 @@ class QueryResponse(BaseModel):
     answer: str
     retrieved: list[RetrievedChunk]
     trace_id: int
+    retriever: RetrieverName
 
 
 @functools.lru_cache(maxsize=1)
 def _embedder() -> BGEEmbedder:
     return BGEEmbedder(settings.embedding_model)
+
+
+@functools.lru_cache(maxsize=1)
+def _sparse_encoder() -> HashedBM25Encoder:
+    return HashedBM25Encoder()
 
 
 @functools.lru_cache(maxsize=1)
@@ -80,6 +106,32 @@ def _require_dataset(dataset_id: int) -> str:
     return collection_name_for(dataset_id)
 
 
+def _build_retriever(name: RetrieverName, collection: str) -> Retriever:
+    """Construct a Retriever instance for ``name`` against ``collection``.
+
+    The cross-encoder used by ``hybrid_rerank`` is *not* loaded here; the
+    factory is passed in and only invoked on the first ``retrieve`` call.
+    """
+    embedder = _embedder()
+    encoder = _sparse_encoder()
+    dense = DenseRetriever(embedder=embedder, store=qdrant, collection=collection)
+    bm25 = BM25Retriever(encoder=encoder, store=qdrant, collection=collection)
+    if name == "dense":
+        return dense
+    if name == "bm25":
+        return bm25
+    hybrid = HybridRetriever(dense=dense, bm25=bm25, candidate_k=20)
+    if name == "hybrid":
+        return hybrid
+    if name == "hybrid_rerank":
+        return HybridRerankRetriever(
+            hybrid=hybrid,
+            model_factory=default_bge_reranker_factory,
+            candidate_k=20,
+        )
+    raise HTTPException(status_code=400, detail=f"unknown retriever: {name}")
+
+
 @router.post("/{dataset_id}/ingest", response_model=IngestResponse)
 def ingest(dataset_id: int, req: IngestRequest) -> IngestResponse:
     collection = _require_dataset(dataset_id)
@@ -95,8 +147,9 @@ def ingest(dataset_id: int, req: IngestRequest) -> IngestResponse:
 
     embedder = _embedder()
     qdrant.ensure_collection(collection, embedder.dimension)
-    vectors = embedder.embed([c.text for c in chunks])
-    qdrant.upsert_chunks(collection, chunks, vectors)
+    dense_vectors = embedder.embed([c.text for c in chunks])
+    sparse_vectors = [_sparse_encoder().encode_doc(c.text) for c in chunks]
+    qdrant.upsert_chunks(collection, chunks, dense_vectors, sparse_vectors)
 
     return IngestResponse(chunks_ingested=len(chunks), collection=collection)
 
@@ -105,14 +158,26 @@ def ingest(dataset_id: int, req: IngestRequest) -> IngestResponse:
 def query(dataset_id: int, req: QueryRequest) -> QueryResponse:
     collection = _require_dataset(dataset_id)
 
-    embedder = _embedder()
     tracer = Tracer()
+    retriever = _build_retriever(req.retriever, collection)
 
-    with tracer.stage("embed_query"):
-        qvec = embedder.embed([req.question])[0]
+    result: RetrievalResult = retriever.retrieve(
+        req.question, k=settings.retrieval_top_k
+    )
 
-    with tracer.stage("retrieve"):
-        hits = qdrant.search_dense(collection, qvec, k=settings.retrieval_top_k)
+    # The retriever already records its own per-sub-stage timings
+    # (embed_query / dense_search / sparse_search / fuse / rerank); promote
+    # them up onto the Trace as first-class stages.
+    for t in result.timings:
+        tracer.stages.append(
+            {
+                "stage_name": t.stage_name,
+                "started_at": 0.0,
+                "duration_ms": t.duration_ms,
+            }
+        )
+
+    hits = [h.model_dump() for h in result.hits]
     if not hits:
         raise HTTPException(status_code=409, detail="no documents ingested yet")
 
@@ -129,7 +194,7 @@ def query(dataset_id: int, req: QueryRequest) -> QueryResponse:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     usage = out.get("usage") or {}
-    tracer.retrieval_results = [dict(h) for h in hits]
+    tracer.retrieval_results = hits
     tracer.prompt = prompt
     tracer.prompt_tokens = int(usage.get("prompt_tokens") or 0)
     tracer.completion_tokens = int(usage.get("completion_tokens") or 0)
@@ -144,6 +209,7 @@ def query(dataset_id: int, req: QueryRequest) -> QueryResponse:
         prompt_tokens=tracer.prompt_tokens,
         completion_tokens=tracer.completion_tokens,
         answer=tracer.answer,
+        retriever=result.retriever,
     )
 
     return QueryResponse(
@@ -159,6 +225,7 @@ def query(dataset_id: int, req: QueryRequest) -> QueryResponse:
             for h in hits
         ],
         trace_id=trace.id,
+        retriever=result.retriever,
     )
 
 

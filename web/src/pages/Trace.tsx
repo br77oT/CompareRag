@@ -60,7 +60,10 @@ export function Trace({ traceId, onBack }: Props) {
 
       <Card>
         <CardHeader>
-          <CardTitle>Stage timeline ({totalMs} ms total)</CardTitle>
+          <CardTitle>
+            Stage timeline ({totalMs} ms total) — retriever:{" "}
+            <span className="font-mono text-xs">{trace.retriever}</span>
+          </CardTitle>
         </CardHeader>
         <CardContent>
           <ul className="space-y-2" aria-label="stages">

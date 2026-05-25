@@ -47,6 +47,7 @@ describe("Chat page", () => {
             { chunk_id: "c_x", text: "snippet", score: 0.87, heading_path: ["S"], page: 1 },
           ],
           trace_id: 42,
+          retriever: "dense",
         };
       }
       return null;
@@ -66,6 +67,45 @@ describe("Chat page", () => {
     );
   });
 
+  it("forwards the selected retriever in the query body", async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    globalThis.fetch = vi.fn().mockImplementation(async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      if (url === "/api/datasets") {
+        return {
+          ok: true,
+          json: async () => [{ id: 7, name: "ds-7", corpus_path: "/p", created_at: 1 }],
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          answer: "ok",
+          retrieved: [],
+          trace_id: 1,
+          retriever: "hybrid",
+        }),
+      };
+    }) as unknown as typeof fetch;
+
+    render(<Chat />);
+    await screen.findByDisplayValue("ds-7");
+
+    fireEvent.change(screen.getByLabelText(/retriever/i), {
+      target: { value: "hybrid" },
+    });
+    fireEvent.change(screen.getByLabelText(/question/i), {
+      target: { value: "what?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^ask$/i }));
+
+    await waitFor(() => expect(calls.find((c) => c.url.includes("/query"))).toBeTruthy());
+    const queryCall = calls.find((c) => c.url.includes("/query"))!;
+    const body = JSON.parse(queryCall.init.body as string);
+    expect(body.retriever).toBe("hybrid");
+    expect(body.question).toBe("what?");
+  });
+
   it("shows a View Trace link with the response trace_id", async () => {
     mockFetch((url) => {
       if (url === "/api/datasets") {
@@ -78,6 +118,7 @@ describe("Chat page", () => {
             { chunk_id: "c_x", text: "snippet", score: 0.87, heading_path: [], page: null },
           ],
           trace_id: 99,
+          retriever: "dense",
         };
       }
       return null;

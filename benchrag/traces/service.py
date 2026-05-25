@@ -24,6 +24,7 @@ def save_trace(
     prompt_tokens: int,
     completion_tokens: int,
     answer: str,
+    retriever: str = "dense",
 ) -> Trace:
     now = time.time()
     with conn:
@@ -32,8 +33,8 @@ def save_trace(
             INSERT INTO traces(
                 dataset_id, stages, retrieval_results,
                 prompt, prompt_tokens, completion_tokens,
-                answer, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                answer, created_at, retriever
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 dataset_id,
@@ -44,6 +45,7 @@ def save_trace(
                 completion_tokens,
                 answer,
                 now,
+                retriever,
             ),
         )
     return Trace(
@@ -56,6 +58,7 @@ def save_trace(
         completion_tokens=completion_tokens,
         answer=answer,
         created_at=now,
+        retriever=retriever,
     )
 
 
@@ -64,7 +67,7 @@ def get_trace(conn: sqlite3.Connection, trace_id: int) -> Trace:
         """
         SELECT id, dataset_id, stages, retrieval_results,
                prompt, prompt_tokens, completion_tokens,
-               answer, created_at
+               answer, created_at, retriever
         FROM traces WHERE id = ?
         """,
         (trace_id,),
@@ -81,4 +84,5 @@ def get_trace(conn: sqlite3.Connection, trace_id: int) -> Trace:
         completion_tokens=row["completion_tokens"],
         answer=row["answer"],
         created_at=row["created_at"],
+        retriever=row["retriever"],
     )
