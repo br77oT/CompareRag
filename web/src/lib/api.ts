@@ -60,10 +60,33 @@ export type EmbedderEntry = {
   dimension: number;
 };
 
+export type ChunkerEntry = {
+  id: string;
+  label: string;
+  available: boolean;
+  reason: string;
+};
+
 export type IngestResponse = {
   chunks_ingested: number;
   collection: string;
+  parser: string;
+  chunker: string;
   embedder: string;
+  cached: boolean;
+};
+
+export type IngestionRun = {
+  id: number;
+  parser: string;
+  chunker: string;
+  embedder: string;
+  content_hash: string;
+  collection: string;
+  status: string;
+  timings: Record<string, number>;
+  chunks_ingested: number;
+  created_at: number;
 };
 
 export type Dataset = {
@@ -107,22 +130,34 @@ export const api = {
     request<Dataset>("/datasets", { method: "POST", jsonBody: { name, corpus_path } }),
   deleteDataset: (id: number) =>
     request<void>(`/datasets/${id}`, { method: "DELETE" }),
-  ingest: (datasetId: number, path: string, embedder?: string) =>
+  ingest: (
+    datasetId: number,
+    path: string,
+    opts: { chunker?: string; embedder?: string; parser?: string } = {},
+  ) =>
     request<IngestResponse>(`/datasets/${datasetId}/ingest`, {
       method: "POST",
-      jsonBody: { path, embedder },
+      jsonBody: { path, ...opts },
     }),
+  listIngestions: (datasetId: number) =>
+    request<IngestionRun[]>(`/datasets/${datasetId}/ingestions`),
   query: (
     datasetId: number,
     question: string,
     retriever: RetrieverName = "dense",
-    generator?: string,
+    opts: {
+      generator?: string;
+      chunker?: string;
+      embedder?: string;
+      parser?: string;
+    } = {},
   ) =>
     request<QueryResponse>(`/datasets/${datasetId}/query`, {
       method: "POST",
-      jsonBody: { question, retriever, generator },
+      jsonBody: { question, retriever, ...opts },
     }),
   getTrace: (id: number) => request<Trace>(`/traces/${id}`),
   listGenerators: () => request<GeneratorEntry[]>("/generators"),
   listEmbedders: () => request<EmbedderEntry[]>("/embedders"),
+  listChunkers: () => request<ChunkerEntry[]>("/chunkers"),
 };

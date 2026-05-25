@@ -27,6 +27,8 @@ describe("Chat page", () => {
       if (url === "/api/datasets") return [];
       if (url === "/api/generators") return [];
       if (url === "/api/embedders") return [];
+      if (url === "/api/chunkers") return [];
+      if (url.match(/\/api\/datasets\/\d+\/ingestions$/)) return [];
       return [];
     });
     render(<Chat />);
@@ -44,6 +46,8 @@ describe("Chat page", () => {
       }
       if (url === "/api/generators") return [];
       if (url === "/api/embedders") return [];
+      if (url === "/api/chunkers") return [];
+      if (url.match(/\/api\/datasets\/\d+\/ingestions$/)) return [];
       if (url === "/api/datasets/7/query") {
         return {
           answer: "the answer",
@@ -82,12 +86,11 @@ describe("Chat page", () => {
           json: async () => [{ id: 7, name: "ds-7", corpus_path: "/p", created_at: 1 }],
         };
       }
-      if (url === "/api/generators") {
+      if (url === "/api/generators") return { ok: true, json: async () => [] };
+      if (url === "/api/embedders") return { ok: true, json: async () => [] };
+      if (url === "/api/chunkers") return { ok: true, json: async () => [] };
+      if (url.match(/\/api\/datasets\/\d+\/ingestions$/))
         return { ok: true, json: async () => [] };
-      }
-      if (url === "/api/embedders") {
-        return { ok: true, json: async () => [] };
-      }
       return {
         ok: true,
         json: async () => ({
@@ -128,9 +131,10 @@ describe("Chat page", () => {
           json: async () => [{ id: 7, name: "ds-7", corpus_path: "/p", created_at: 1 }],
         };
       }
-      if (url === "/api/embedders") {
+      if (url === "/api/embedders") return { ok: true, json: async () => [] };
+      if (url === "/api/chunkers") return { ok: true, json: async () => [] };
+      if (url.match(/\/api\/datasets\/\d+\/ingestions$/))
         return { ok: true, json: async () => [] };
-      }
       if (url === "/api/generators") {
         return {
           ok: true,
@@ -204,9 +208,10 @@ describe("Chat page", () => {
           json: async () => [{ id: 7, name: "ds-7", corpus_path: "/p", created_at: 1 }],
         };
       }
-      if (url === "/api/generators") {
+      if (url === "/api/generators") return { ok: true, json: async () => [] };
+      if (url === "/api/chunkers") return { ok: true, json: async () => [] };
+      if (url.match(/\/api\/datasets\/\d+\/ingestions$/))
         return { ok: true, json: async () => [] };
-      }
       if (url === "/api/embedders") {
         return {
           ok: true,
@@ -240,8 +245,11 @@ describe("Chat page", () => {
           ok: true,
           json: async () => ({
             chunks_ingested: 3,
-            collection: "dataset_7",
+            collection: "dataset_7__abc",
+            parser: "docling",
+            chunker: 'structure:{"target_tokens":512}',
             embedder: "openai:text-embedding-3-small",
+            cached: false,
           }),
         };
       }
@@ -271,11 +279,117 @@ describe("Chat page", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /^ingest$/i }));
 
-    await waitFor(() => expect(calls.find((c) => c.url.includes("/ingest"))).toBeTruthy());
-    const ingestCall = calls.find((c) => c.url.includes("/ingest"))!;
+    await waitFor(() => expect(calls.find((c) => c.url.endsWith("/ingest"))).toBeTruthy());
+    const ingestCall = calls.find((c) => c.url.endsWith("/ingest"))!;
     const body = JSON.parse(ingestCall.init.body as string);
     expect(body.embedder).toBe("openai:text-embedding-3-small");
     expect(body.path).toBe("/tmp/x.pdf");
+  });
+
+  it("renders the chunker dropdown, forwards selection on ingest, and shows a Cached badge", async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    globalThis.fetch = vi.fn().mockImplementation(async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      if (url === "/api/datasets") {
+        return {
+          ok: true,
+          json: async () => [{ id: 7, name: "ds-7", corpus_path: "/p", created_at: 1 }],
+        };
+      }
+      if (url === "/api/generators") return { ok: true, json: async () => [] };
+      if (url === "/api/embedders") {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: "bge:BAAI/bge-small-en-v1.5",
+              label: "bge:BAAI/bge-small-en-v1.5",
+              available: true,
+              reason: "",
+              dimension: 384,
+            },
+          ],
+        };
+      }
+      if (url === "/api/chunkers") {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: 'structure:{"target_tokens":512}',
+              label: 'structure:{"target_tokens":512}',
+              available: true,
+              reason: "",
+            },
+            {
+              id: 'fixed:{"size":256,"overlap":32}',
+              label: 'fixed:{"size":256,"overlap":32}',
+              available: true,
+              reason: "",
+            },
+          ],
+        };
+      }
+      if (url.match(/\/api\/datasets\/\d+\/ingestions$/)) {
+        // Existing run for (docling, structure:512, bge:small) — the first
+        // available chunker + embedder ends up pre-selected, so the badge
+        // should render on mount.
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: 1,
+              parser: "docling",
+              chunker: 'structure:{"target_tokens":512}',
+              embedder: "bge:BAAI/bge-small-en-v1.5",
+              content_hash: "abc",
+              collection: "dataset_7__abc",
+              status: "done",
+              timings: { parse: 12, chunk: 4, embed: 200 },
+              chunks_ingested: 7,
+              created_at: 1,
+            },
+          ],
+        };
+      }
+      if (url === "/api/datasets/7/ingest") {
+        return {
+          ok: true,
+          json: async () => ({
+            chunks_ingested: 7,
+            collection: "dataset_7__abc",
+            parser: "docling",
+            chunker: 'fixed:{"size":256,"overlap":32}',
+            embedder: "bge:BAAI/bge-small-en-v1.5",
+            cached: false,
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    }) as unknown as typeof fetch;
+
+    render(<Chat />);
+    await screen.findByDisplayValue("ds-7");
+    // Cached badge renders once ingestions + chunkers + embedders settle.
+    await screen.findByLabelText(/cached/i);
+
+    const select = screen.getByLabelText(/^chunker$/i) as HTMLSelectElement;
+    expect(select.value).toBe('structure:{"target_tokens":512}');
+
+    // Switch to a chunker with no prior IngestionRun -> Cached badge disappears.
+    fireEvent.change(select, { target: { value: 'fixed:{"size":256,"overlap":32}' } });
+    expect(screen.queryByLabelText(/cached/i)).toBeNull();
+
+    fireEvent.change(screen.getByLabelText(/pdf path/i), {
+      target: { value: "/tmp/x.pdf" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^ingest$/i }));
+
+    await waitFor(() => expect(calls.find((c) => c.url.endsWith("/ingest"))).toBeTruthy());
+    const ingestCall = calls.find((c) => c.url.endsWith("/ingest"))!;
+    const body = JSON.parse(ingestCall.init.body as string);
+    expect(body.chunker).toBe('fixed:{"size":256,"overlap":32}');
+    expect(body.embedder).toBe("bge:BAAI/bge-small-en-v1.5");
   });
 
   it("shows a View Trace link with the response trace_id", async () => {
@@ -285,6 +399,8 @@ describe("Chat page", () => {
       }
       if (url === "/api/generators") return [];
       if (url === "/api/embedders") return [];
+      if (url === "/api/chunkers") return [];
+      if (url.match(/\/api\/datasets\/\d+\/ingestions$/)) return [];
       if (url === "/api/datasets/7/query") {
         return {
           answer: "the answer",
@@ -319,6 +435,14 @@ describe("Chat page", () => {
           ok: true,
           json: async () => [{ id: 7, name: "ds-7", corpus_path: "/p", created_at: 1 }],
         };
+      }
+      if (
+        url === "/api/generators" ||
+        url === "/api/embedders" ||
+        url === "/api/chunkers" ||
+        url.match(/\/api\/datasets\/\d+\/ingestions$/)
+      ) {
+        return { ok: true, json: async () => [] };
       }
       return {
         ok: false,

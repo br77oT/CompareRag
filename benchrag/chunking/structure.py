@@ -1,7 +1,6 @@
-"""Structure-aware chunker.
+"""Structure-aware chunker (slice 01).
 
-Splits structured document Sections into Chunks of approximately
-``target_tokens``. Walks the hierarchy:
+Walks the Section hierarchy:
 
 1. Treat each Section (one heading_path) independently — never merge across.
 2. Within a section, split on paragraph boundaries (``\\n\\n``) and merge
@@ -17,33 +16,35 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Sequence
 
+from benchrag.chunking.base import (
+    Section,
+    TokenCounter,
+    canonical_config_id,
+)
 from benchrag.models.chunk import Chunk
-
-TokenCounter = Callable[[str], int]
 
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 
 
-@dataclass(frozen=True)
-class Section:
-    """A logical region of the source document with a heading path and page."""
-
-    heading_path: list[str]
-    text: str
-    page: int | None = None
-
-
 class StructureAwareChunker:
-    def __init__(self, target_tokens: int = 512, token_counter: TokenCounter | None = None):
+    def __init__(
+        self,
+        target_tokens: int = 512,
+        token_counter: TokenCounter | None = None,
+    ):
         if target_tokens <= 0:
             raise ValueError("target_tokens must be positive")
         self.target_tokens = target_tokens
         self._count = token_counter or (lambda t: len(t.split()))
+        self.chunker_id = canonical_config_id(
+            "structure", {"target_tokens": target_tokens}
+        )
 
-    def chunk(self, sections: Sequence[Section], source_path: str | None = None) -> list[Chunk]:
+    def chunk(
+        self, sections: Sequence[Section], source_path: str | None = None
+    ) -> list[Chunk]:
         out: list[Chunk] = []
         for section in sections:
             for piece, token_count in self._split_section(section):

@@ -14,12 +14,12 @@ from benchrag.datasets.models import Dataset
 from benchrag.datasets.service import (
     DatasetNotFoundError,
     DuplicateDatasetNameError,
-    collection_name_for,
     create_dataset,
     delete_dataset,
     get_dataset,
     list_datasets,
 )
+from benchrag.ingestion.runs import list_runs_for_dataset
 from benchrag.store import qdrant
 from benchrag.store.db import connect
 
@@ -62,10 +62,12 @@ def delete_endpoint(dataset_id: int) -> None:
     except DatasetNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    # Best-effort Qdrant cleanup; SQLite row removal is the source of truth.
-    try:
-        qdrant.delete_collection(collection_name_for(dataset_id))
-    except Exception:  # noqa: BLE001 — Qdrant may be down; don't block row delete.
-        pass
+    # Best-effort Qdrant cleanup across every IngestionRun's collection;
+    # SQLite row removal is the source of truth.
+    for run in list_runs_for_dataset(conn, dataset_id):
+        try:
+            qdrant.delete_collection(run.collection_name)
+        except Exception:  # noqa: BLE001 — Qdrant may be down; don't block row delete.
+            pass
 
     delete_dataset(conn, dataset_id)

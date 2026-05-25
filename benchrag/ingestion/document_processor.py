@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from benchrag.ingestion.chunker import Section
+from benchrag.chunking import Section
 
 
 def parse_pdf(path: str | Path) -> list[Section]:

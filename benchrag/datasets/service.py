@@ -2,6 +2,11 @@
 
 Pure, connection-injected functions so they're trivially unit-testable
 against an in-memory SQLite. The FastAPI router is a thin wrapper.
+
+Slice 07 (ADR 0002) moved the (parser, chunker, embedder) tuple out of
+the dataset row and into ``ingestion_runs``. The ``datasets.embedder``
+column is still read by old smoke fixtures but no longer load-bearing —
+it stays as an empty default for back-compat with the slice-06 schema.
 """
 
 from __future__ import annotations
@@ -18,15 +23,6 @@ class DatasetNotFoundError(LookupError):
 
 class DuplicateDatasetNameError(ValueError):
     """Raised when create_dataset is called with a name that already exists."""
-
-
-class EmbedderMismatchError(ValueError):
-    """Raised when a second ingest tries to switch the dataset's embedder.
-
-    A dataset is pinned to one embedder by its first successful ingest so
-    that query-time embedding matches ingest-time. Slice 07 will lift this
-    restriction via content-addressed IngestionRuns.
-    """
 
 
 def create_dataset(conn: sqlite3.Connection, *, name: str, corpus_path: str) -> Dataset:
@@ -77,37 +73,3 @@ def delete_dataset(conn: sqlite3.Connection, dataset_id: int) -> None:
         cur = conn.execute("DELETE FROM datasets WHERE id = ?", (dataset_id,))
     if cur.rowcount == 0:
         raise DatasetNotFoundError(f"dataset {dataset_id} not found")
-
-
-def set_dataset_embedder(
-    conn: sqlite3.Connection, dataset_id: int, embedder: str
-) -> None:
-    """Pin a dataset to ``embedder``. No-op when the value already matches.
-
-    Raises :class:`EmbedderMismatchError` when the dataset already has a
-    different non-empty embedder set. Slice 07 will replace this with the
-    content-addressed IngestionRun model.
-    """
-    ds = get_dataset(conn, dataset_id)
-    if ds.embedder and ds.embedder != embedder:
-        raise EmbedderMismatchError(
-            f"dataset {dataset_id} is already pinned to embedder {ds.embedder!r}; "
-            f"refusing to re-ingest with {embedder!r}"
-        )
-    if ds.embedder == embedder:
-        return
-    with conn:
-        conn.execute(
-            "UPDATE datasets SET embedder = ? WHERE id = ?",
-            (embedder, dataset_id),
-        )
-
-
-def collection_name_for(dataset_id: int) -> str:
-    """Qdrant collection name for a dataset.
-
-    Slice 02 maps a dataset 1:1 to a collection. Slice 07 generalises this to
-    ``{dataset_id}__{ingest_config_hash}`` for content addressing across the
-    (parser, chunker, embedder) tuple.
-    """
-    return f"dataset_{dataset_id}"

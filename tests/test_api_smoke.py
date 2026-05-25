@@ -18,13 +18,23 @@ from benchrag.api import embedders as embedders_api
 from benchrag.api import generators as generators_api
 from benchrag.api import ingest_query
 from benchrag.api import traces as traces_api
-from benchrag.datasets.service import collection_name_for
 from benchrag.generation import ollama as ollama_gen
 from benchrag.ingestion import document_processor
-from benchrag.ingestion.chunker import Section
+from benchrag.ingestion.runs import collection_name_for_config
+from benchrag.chunking import Section
 from benchrag.main import create_app
 from benchrag.store import db as db_module
 from benchrag.store import qdrant as qdrant_store
+
+
+def _default_collection_for(dataset_id: int) -> str:
+    """The collection name the default ingest (no parser/chunker/embedder set) lands in."""
+    return collection_name_for_config(
+        dataset_id=dataset_id,
+        parser=ingest_query.DEFAULT_PARSER,
+        chunker_id=ingest_query._default_chunker_id(),
+        embedder_id=ingest_query._default_embedder_id(),
+    )
 
 
 class FakeEmbedder:
@@ -54,6 +64,7 @@ def _install_pipeline_fakes(monkeypatch, retrieved_hits, sparse_hits=None):
     # Slice 06: the embedder is now built through a registry keyed by id.
     # Replace the cache lookup so any id resolves to the deterministic fake.
     ingest_query._embedder_for_id.cache_clear()
+    ingest_query._chunker_for_id.cache_clear()
     monkeypatch.setattr(ingest_query, "_embedder_for_id", lambda _id: FakeEmbedder())
     monkeypatch.setattr(document_processor, "parse_pdf", lambda path: _fake_sections())
     monkeypatch.setattr(ingest_query, "parse_pdf", lambda path: _fake_sections())
@@ -162,11 +173,15 @@ def test_ingest_then_query_round_trip_under_dataset(db, monkeypatch, tmp_path):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["chunks_ingested"] >= 1
-    assert body["collection"] == collection_name_for(ds_id)
-    # Confirms a per-dataset Qdrant collection was created.
-    assert collection_name_for(ds_id) in upserted
+    expected_collection = _default_collection_for(ds_id)
+    assert body["collection"] == expected_collection
+    # Slice 07: ingestion lands in a content-addressed collection per
+    # (parser, chunker, embedder) tuple.
+    assert expected_collection in upserted
     # Slice 04: ingestion writes sparse vectors alongside dense ones.
-    assert len(upserted[collection_name_for(ds_id)]["sparse"]) == body["chunks_ingested"]
+    assert len(upserted[expected_collection]["sparse"]) == body["chunks_ingested"]
+    assert body["cached"] is False
+    assert body["parser"] == ingest_query.DEFAULT_PARSER
 
     r = client.post(f"/datasets/{ds_id}/query", json={"question": "what?"})
     assert r.status_code == 200, r.text
@@ -293,6 +308,7 @@ def test_query_unknown_dataset_returns_404(db):
 
 def test_ingest_missing_file_returns_404(db, monkeypatch, tmp_path):
     ingest_query._embedder_for_id.cache_clear()
+    ingest_query._chunker_for_id.cache_clear()
     monkeypatch.setattr(ingest_query, "_embedder_for_id", lambda _id: FakeEmbedder())
     client = TestClient(create_app())
     r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
@@ -439,10 +455,16 @@ def test_list_embedders_returns_bge_openai_cohere(db, monkeypatch):
     assert "COHERE_API_KEY" in rows["cohere:embed-english-v3.0"]["reason"]
 
 
-def test_ingest_with_embedder_param_pins_dataset_to_that_embedder(
+def test_ingest_with_embedder_param_returns_resolved_id(
     db, monkeypatch, tmp_path
 ):
-    """Slice 06: a ``embedder`` field on the ingest body pins the dataset."""
+    """Slice 07: ingest body's ``embedder`` resolves into the response.
+
+    The dataset row no longer pins to one embedder — that pin was a
+    slice-06 stopgap. Slice 07's content-addressed IngestionRuns let
+    the same dataset host multiple ``(parser, chunker, embedder)``
+    tuples side-by-side.
+    """
     pdf = tmp_path / "fake.pdf"
     pdf.write_text("stub")
     _install_pipeline_fakes(monkeypatch, retrieved_hits=[])
@@ -459,15 +481,71 @@ def test_ingest_with_embedder_param_pins_dataset_to_that_embedder(
     body = r.json()
     assert body["embedder"] == "openai:text-embedding-3-small"
 
-    # The dataset row records the embedder; GET /datasets/:id surfaces it.
-    r = client.get(f"/datasets/{ds_id}")
-    assert r.json()["embedder"] == "openai:text-embedding-3-small"
+
+def test_second_ingest_same_tuple_is_cached(db, monkeypatch, tmp_path):
+    """Slice 07: re-ingesting the same (parser, chunker, embedder) tuple
+    reuses the existing collection without re-running the pipeline."""
+    pdf = tmp_path / "fake.pdf"
+    pdf.write_text("stub")
+    upserted = _install_pipeline_fakes(monkeypatch, retrieved_hits=[])
+
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+
+    body_args = {"path": str(pdf), "embedder": "bge:BAAI/bge-small-en-v1.5"}
+    first = client.post(f"/datasets/{ds_id}/ingest", json=body_args).json()
+    assert first["cached"] is False
+    first_chunks = sum(len(v["chunks"]) for v in upserted.values())
+
+    second = client.post(f"/datasets/{ds_id}/ingest", json=body_args).json()
+    assert second["cached"] is True
+    assert second["collection"] == first["collection"]
+    # No additional upserts on the cached path.
+    assert sum(len(v["chunks"]) for v in upserted.values()) == first_chunks
 
 
-def test_ingest_with_mismatched_embedder_returns_409(db, monkeypatch, tmp_path):
-    """Slice 06: a dataset is pinned to one embedder. Subsequent ingests with
-    a different embedder fail closed; slice 07 will lift this via content-
-    addressed IngestionRuns."""
+def test_different_chunker_produces_different_collection(
+    db, monkeypatch, tmp_path
+):
+    """Slice 07: changing the chunker id flips the content_hash so a
+    distinct collection is created."""
+    pdf = tmp_path / "fake.pdf"
+    pdf.write_text("stub")
+    upserted = _install_pipeline_fakes(monkeypatch, retrieved_hits=[])
+
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+
+    a = client.post(
+        f"/datasets/{ds_id}/ingest",
+        json={
+            "path": str(pdf),
+            "embedder": "bge:BAAI/bge-small-en-v1.5",
+            "chunker": 'structure:{"target_tokens":512}',
+        },
+    ).json()
+    b = client.post(
+        f"/datasets/{ds_id}/ingest",
+        json={
+            "path": str(pdf),
+            "embedder": "bge:BAAI/bge-small-en-v1.5",
+            "chunker": 'structure:{"target_tokens":256}',
+        },
+    ).json()
+
+    assert a["collection"] != b["collection"]
+    assert a["cached"] is False
+    assert b["cached"] is False
+    # Both collections were created in Qdrant.
+    assert a["collection"] in upserted
+    assert b["collection"] in upserted
+
+
+def test_list_ingestions_returns_completed_runs(db, monkeypatch, tmp_path):
+    """Slice 07: GET /datasets/:id/ingestions surfaces every run + its
+    timings + chunk count for the React "Cached" badge."""
     pdf = tmp_path / "fake.pdf"
     pdf.write_text("stub")
     _install_pipeline_fakes(monkeypatch, retrieved_hits=[])
@@ -476,16 +554,34 @@ def test_ingest_with_mismatched_embedder_returns_409(db, monkeypatch, tmp_path):
     r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
     ds_id = r.json()["id"]
 
-    assert client.post(
+    client.post(
         f"/datasets/{ds_id}/ingest",
         json={"path": str(pdf), "embedder": "bge:BAAI/bge-small-en-v1.5"},
-    ).status_code == 200
-
-    r = client.post(
-        f"/datasets/{ds_id}/ingest",
-        json={"path": str(pdf), "embedder": "openai:text-embedding-3-small"},
     )
-    assert r.status_code == 409, r.text
+
+    r = client.get(f"/datasets/{ds_id}/ingestions")
+    assert r.status_code == 200, r.text
+    rows = r.json()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["status"] == "done"
+    assert row["embedder"] == "bge:BAAI/bge-small-en-v1.5"
+    assert row["chunks_ingested"] >= 1
+    # Per-stage timings recorded (parse / chunk / embed).
+    assert "parse" in row["timings"]
+    assert "chunk" in row["timings"]
+    assert "embed" in row["timings"]
+
+
+def test_list_chunkers_returns_three_providers(db):
+    """Slice 07: GET /chunkers feeds the React dropdown one row per variant."""
+    client = TestClient(create_app())
+    r = client.get("/chunkers")
+    assert r.status_code == 200, r.text
+    rows = r.json()
+    providers = {row["id"].split(":", 1)[0] for row in rows}
+    assert {"structure", "fixed", "semantic"}.issubset(providers)
+    assert all(row["available"] for row in rows)
 
 
 def test_ingest_with_unknown_embedder_returns_400(db, monkeypatch, tmp_path):
@@ -496,6 +592,8 @@ def test_ingest_with_unknown_embedder_returns_400(db, monkeypatch, tmp_path):
     """
     pdf = tmp_path / "fake.pdf"
     pdf.write_text("stub")
+    ingest_query._embedder_for_id.cache_clear()
+    ingest_query._chunker_for_id.cache_clear()
     monkeypatch.setattr(document_processor, "parse_pdf", lambda path: _fake_sections())
     monkeypatch.setattr(ingest_query, "parse_pdf", lambda path: _fake_sections())
 
@@ -510,7 +608,10 @@ def test_ingest_with_unknown_embedder_returns_400(db, monkeypatch, tmp_path):
     assert r.status_code == 400, r.text
 
 
-def test_delete_dataset_cleans_up_qdrant_collection(db, monkeypatch, tmp_path):
+def test_delete_dataset_cleans_up_qdrant_collections(db, monkeypatch, tmp_path):
+    """Slice 07: a dataset can host many IngestionRuns; deletion drops them all."""
+    pdf = tmp_path / "fake.pdf"
+    pdf.write_text("stub")
     _install_pipeline_fakes(monkeypatch, retrieved_hits=[])
 
     deleted: list[str] = []
@@ -520,6 +621,23 @@ def test_delete_dataset_cleans_up_qdrant_collection(db, monkeypatch, tmp_path):
     r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
     ds_id = r.json()["id"]
 
+    a = client.post(
+        f"/datasets/{ds_id}/ingest",
+        json={
+            "path": str(pdf),
+            "embedder": "bge:BAAI/bge-small-en-v1.5",
+            "chunker": 'structure:{"target_tokens":512}',
+        },
+    ).json()
+    b = client.post(
+        f"/datasets/{ds_id}/ingest",
+        json={
+            "path": str(pdf),
+            "embedder": "bge:BAAI/bge-small-en-v1.5",
+            "chunker": 'structure:{"target_tokens":256}',
+        },
+    ).json()
+
     r = client.delete(f"/datasets/{ds_id}")
     assert r.status_code == 204
-    assert deleted == [collection_name_for(ds_id)]
+    assert set(deleted) == {a["collection"], b["collection"]}

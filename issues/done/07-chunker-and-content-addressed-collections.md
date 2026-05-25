@@ -1,6 +1,6 @@
 # 07 — Chunker registry + content-addressed Qdrant collections
 
-**Status:** in-progress
+**Status:** done
 **Type:** AFK
 
 ## What to build
@@ -38,12 +38,12 @@ Decisions.
 
 ## Acceptance criteria
 
-- [ ] Same (parser, chunker, embedder) tuple for the same dataset reuses an
+- [x] Same (parser, chunker, embedder) tuple for the same dataset reuses an
       existing collection without re-ingesting
-- [ ] Different chunker_config produces a different collection
-- [ ] React shows when an ingestion config is cached vs new
-- [ ] `IngestionRun` table tracks per-stage timings
-- [ ] Unit tests for chunking strategies (structure-aware splitting, token
+- [x] Different chunker_config produces a different collection
+- [x] React shows when an ingestion config is cached vs new
+- [x] `IngestionRun` table tracks per-stage timings
+- [x] Unit tests for chunking strategies (structure-aware splitting, token
       cap, overlap)
 
 ## Blocked by

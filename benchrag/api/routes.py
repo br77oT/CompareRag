@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+from benchrag.api.chunkers import router as chunkers_router
 from benchrag.api.datasets import router as datasets_router
 from benchrag.api.embedders import router as embedders_router
 from benchrag.api.generators import router as generators_router
@@ -16,3 +17,4 @@ api_router.include_router(ingest_query_router, tags=["ingest_query"])
 api_router.include_router(traces_router, tags=["traces"])
 api_router.include_router(generators_router, tags=["generators"])
 api_router.include_router(embedders_router, tags=["embedders"])
+api_router.include_router(chunkers_router, tags=["chunkers"])

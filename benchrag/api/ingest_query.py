@@ -1,35 +1,36 @@
 """Dataset-scoped ingestion + query endpoints.
 
-Both endpoints accept ``dataset_id`` as a path parameter. Slice 02 maps a
-dataset 1:1 to a Qdrant collection; slice 07 generalises this to
-content-addressed collections across the (parser, chunker, embedder) tuple.
+Both endpoints accept ``dataset_id`` as a path parameter. Slice 07
+(ADR 0002) makes ingestion content-addressed across the ``(parser,
+chunker, embedder)`` tuple. A second ingest of the same tuple reuses
+the existing Qdrant collection + IngestionRun row instead of re-running.
 
-Slice 04 introduces the Retriever strategy axis. Ingestion now writes both
+Slice 04 introduced the Retriever strategy axis. Ingestion writes both
 dense and sparse vectors so any of the four retrievers (dense / bm25 /
-hybrid / hybrid_rerank) can run against the same collection. Queries accept
-a ``retriever`` field.
+hybrid / hybrid_rerank) can run against the same collection. Queries
+accept a ``retriever`` field.
 
-Slice 06 introduces the Embedder strategy axis. Ingestion takes an
-``embedder`` parameter; the first successful ingest pins the dataset to
-that embedder so query-time embedding matches. ``EmbedderRegistry`` builds
-concrete embedders; missing cloud keys fail closed with a structured 400.
+Slice 06 introduced the Embedder strategy axis. Slice 07 lifts the
+"one embedder per dataset" pin — query-time still needs to know which
+embedder a collection was built with, so the query request now accepts
+``parser``/``chunker``/``embedder`` (defaulting to the dataset's
+latest done IngestionRun) to pick the right collection.
 """
 
 from __future__ import annotations
 
 import functools
+import time
 from typing import Literal
 
 import tiktoken
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from benchrag.chunking import ChunkerRegistry
 from benchrag.datasets.service import (
     DatasetNotFoundError,
-    EmbedderMismatchError,
-    collection_name_for,
     get_dataset,
-    set_dataset_embedder,
 )
 from benchrag.embedding import Embedder, EmbedderRegistry, EmbeddingError
 from benchrag.generation import (
@@ -38,8 +39,14 @@ from benchrag.generation import (
     ProviderRegistry,
     chat,
 )
-from benchrag.ingestion.chunker import StructureAwareChunker
 from benchrag.ingestion.document_processor import parse_pdf
+from benchrag.ingestion.runs import (
+    collection_name_for_config,
+    complete_ingestion_run,
+    find_done_run,
+    list_runs_for_dataset,
+    start_ingestion_run,
+)
 from benchrag.retrieval import (
     BM25Retriever,
     DenseRetriever,
@@ -59,6 +66,9 @@ from benchrag.traces.tracer import Tracer
 router = APIRouter(prefix="/datasets")
 
 
+DEFAULT_PARSER = "docling"
+
+
 RetrieverName = Literal["dense", "bm25", "hybrid", "hybrid_rerank"]
 
 
@@ -72,13 +82,33 @@ def _default_embedder_id() -> str:
     return f"bge:{settings.embedding_model}"
 
 
+def _default_chunker_id() -> str:
+    """The fallback chunker id, formed from the local chunk-size setting."""
+    from benchrag.chunking.base import canonical_config_id
+
+    return canonical_config_id(
+        "structure", {"target_tokens": settings.chunk_target_tokens}
+    )
+
+
 class IngestRequest(BaseModel):
     path: str = Field(..., description="Absolute path to a PDF on disk")
+    parser: str | None = Field(
+        default=None,
+        description="Parser id (only 'docling' today). Defaults to 'docling'.",
+    )
+    chunker: str | None = Field(
+        default=None,
+        description=(
+            "Chunker id (e.g. 'structure:{\"target_tokens\":512}'). "
+            "Falls back to the slice-01 structure-aware default."
+        ),
+    )
     embedder: str | None = Field(
         default=None,
         description=(
             "Embedder id (e.g. 'bge:BAAI/bge-small-en-v1.5'). "
-            "Pinned to the dataset on first ingest."
+            "Falls back to local BGE small."
         ),
     )
 
@@ -86,12 +116,29 @@ class IngestRequest(BaseModel):
 class IngestResponse(BaseModel):
     chunks_ingested: int
     collection: str
+    parser: str
+    chunker: str
     embedder: str
+    # True when an existing IngestionRun with the same content_hash was
+    # reused instead of re-ingesting.
+    cached: bool
 
 
 class QueryRequest(BaseModel):
     question: str
     retriever: RetrieverName = "dense"
+    parser: str | None = Field(
+        default=None,
+        description="Parser id used at ingest time. Defaults to the dataset's latest run.",
+    )
+    chunker: str | None = Field(
+        default=None,
+        description="Chunker id used at ingest time. Defaults to the dataset's latest run.",
+    )
+    embedder: str | None = Field(
+        default=None,
+        description="Embedder id used at ingest time. Defaults to the dataset's latest run.",
+    )
     generator: str | None = Field(
         default=None,
         description="Generator id (e.g. 'ollama:qwen2.5:7b-instruct'). Falls back to local Ollama.",
@@ -141,12 +188,19 @@ def _sparse_encoder() -> HashedBM25Encoder:
 
 
 @functools.lru_cache(maxsize=1)
-def _chunker() -> StructureAwareChunker:
+def _tiktoken_counter():
     enc = tiktoken.get_encoding("cl100k_base")
-    return StructureAwareChunker(
-        target_tokens=settings.chunk_target_tokens,
-        token_counter=lambda t: len(enc.encode(t)),
-    )
+    return lambda t: len(enc.encode(t))
+
+
+@functools.lru_cache(maxsize=1)
+def _chunker_registry() -> ChunkerRegistry:
+    return ChunkerRegistry(token_counter_factory=_tiktoken_counter)
+
+
+@functools.lru_cache(maxsize=8)
+def _chunker_for_id(chunker_id: str):
+    return _chunker_registry().build(chunker_id)
 
 
 def _require_dataset(dataset_id: int):
@@ -181,70 +235,150 @@ def _build_retriever(name: RetrieverName, collection: str, embedder: Embedder) -
     raise HTTPException(status_code=400, detail=f"unknown retriever: {name}")
 
 
-def _resolve_ingest_embedder_id(dataset, requested: str | None) -> str:
-    """Decide which embedder id this ingest should use.
+def _resolve_ingest_config(req: IngestRequest) -> tuple[str, str, str]:
+    """Resolve ``(parser, chunker_id, embedder_id)`` for an ingest request.
 
-    Priority: explicit request > dataset's existing pin > default. Mismatch
-    against the existing pin is enforced at write time via
-    :func:`set_dataset_embedder`.
+    Unset fields fall back to local defaults so a bare
+    ``{path: "/x.pdf"}`` body keeps working — the dropdowns in the React
+    UI always send the full triple.
     """
-    if requested:
-        return requested
-    if dataset.embedder:
-        return dataset.embedder
-    return _default_embedder_id()
+    parser = req.parser or DEFAULT_PARSER
+    chunker_id = req.chunker or _default_chunker_id()
+    embedder_id = req.embedder or _default_embedder_id()
+    return parser, chunker_id, embedder_id
+
+
+def _resolve_query_config(
+    dataset_id: int, req: QueryRequest
+) -> tuple[str, str, str]:
+    """Resolve which IngestionRun the query should target.
+
+    Priority: explicit request fields > the dataset's most recent done
+    run > local defaults. A query against an empty dataset (no done
+    runs) falls all the way through to the defaults; the downstream
+    collection lookup will then 409 with "no documents ingested yet".
+    """
+    runs = list_runs_for_dataset(connect(), dataset_id)
+    latest_done = next((r for r in reversed(runs) if r.status == "done"), None)
+    parser = req.parser or (latest_done.parser if latest_done else DEFAULT_PARSER)
+    chunker_id = req.chunker or (
+        latest_done.chunker_id if latest_done else _default_chunker_id()
+    )
+    embedder_id = req.embedder or (
+        latest_done.embedder_id if latest_done else _default_embedder_id()
+    )
+    return parser, chunker_id, embedder_id
 
 
 @router.post("/{dataset_id}/ingest", response_model=IngestResponse)
 def ingest(dataset_id: int, req: IngestRequest) -> IngestResponse:
-    dataset = _require_dataset(dataset_id)
-    collection = collection_name_for(dataset_id)
+    _require_dataset(dataset_id)
+    parser, chunker_id, embedder_id = _resolve_ingest_config(req)
 
-    embedder_id = _resolve_ingest_embedder_id(dataset, req.embedder)
+    # Cache hit? Same (parser, chunker, embedder) tuple already done -> reuse
+    # the existing collection and skip the parse + chunk + embed work.
+    cached = find_done_run(
+        connect(),
+        dataset_id=dataset_id,
+        parser=parser,
+        chunker_id=chunker_id,
+        embedder_id=embedder_id,
+    )
+    if cached is not None:
+        return IngestResponse(
+            chunks_ingested=cached.chunks_ingested,
+            collection=cached.collection_name,
+            parser=parser,
+            chunker=chunker_id,
+            embedder=embedder_id,
+            cached=True,
+        )
 
     try:
         embedder = _embedder_for_id(embedder_id)
     except ValueError as exc:
-        # parse_embedder_id rejected an unknown provider or malformed id.
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except EmbeddingError as exc:
-        # Missing API key, etc.
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     try:
-        sections = parse_pdf(req.path)
-    except FileNotFoundError:
-        raise HTTPException(status_code=404, detail=f"file not found: {req.path}") from None
+        chunker = _chunker_for_id(chunker_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    chunks = _chunker().chunk(sections, source_path=req.path)
-    if not chunks:
-        raise HTTPException(status_code=422, detail="no extractable text in document")
+    collection = collection_name_for_config(
+        dataset_id=dataset_id,
+        parser=parser,
+        chunker_id=chunker_id,
+        embedder_id=embedder_id,
+    )
 
+    run = start_ingestion_run(
+        connect(),
+        dataset_id=dataset_id,
+        parser=parser,
+        chunker_id=chunker_id,
+        embedder_id=embedder_id,
+    )
+
+    timings: dict[str, float] = {}
     try:
-        set_dataset_embedder(connect(), dataset_id, embedder_id)
-    except EmbedderMismatchError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        t0 = time.perf_counter()
+        try:
+            sections = parse_pdf(req.path)
+        except FileNotFoundError:
+            raise HTTPException(
+                status_code=404, detail=f"file not found: {req.path}"
+            ) from None
+        timings["parse"] = (time.perf_counter() - t0) * 1000
 
-    qdrant.ensure_collection(collection, embedder.dimension)
-    dense_vectors = embedder.embed([c.text for c in chunks])
-    sparse_vectors = [_sparse_encoder().encode_doc(c.text) for c in chunks]
-    qdrant.upsert_chunks(collection, chunks, dense_vectors, sparse_vectors)
+        t0 = time.perf_counter()
+        chunks = chunker.chunk(sections, source_path=req.path)
+        timings["chunk"] = (time.perf_counter() - t0) * 1000
+        if not chunks:
+            raise HTTPException(
+                status_code=422, detail="no extractable text in document"
+            )
+
+        qdrant.ensure_collection(collection, embedder.dimension)
+
+        t0 = time.perf_counter()
+        dense_vectors = embedder.embed([c.text for c in chunks])
+        timings["embed"] = (time.perf_counter() - t0) * 1000
+
+        sparse_vectors = [_sparse_encoder().encode_doc(c.text) for c in chunks]
+        qdrant.upsert_chunks(collection, chunks, dense_vectors, sparse_vectors)
+    except HTTPException:
+        # Leave the IngestionRun in 'running'; a retry will create a new row
+        # but find_done_run won't pick this one up. Cleanup is out of scope
+        # for v1 (see ADR 0002 "garbage collection of orphaned collections").
+        raise
+
+    complete_ingestion_run(
+        connect(), run.id, timings=timings, chunks_ingested=len(chunks)
+    )
 
     return IngestResponse(
         chunks_ingested=len(chunks),
         collection=collection,
+        parser=parser,
+        chunker=chunker_id,
         embedder=embedder_id,
+        cached=False,
     )
 
 
 @router.post("/{dataset_id}/query", response_model=QueryResponse)
 def query(dataset_id: int, req: QueryRequest) -> QueryResponse:
-    dataset = _require_dataset(dataset_id)
-    collection = collection_name_for(dataset_id)
+    _require_dataset(dataset_id)
+    parser, chunker_id, embedder_id = _resolve_query_config(dataset_id, req)
+    collection = collection_name_for_config(
+        dataset_id=dataset_id,
+        parser=parser,
+        chunker_id=chunker_id,
+        embedder_id=embedder_id,
+    )
 
-    # Query-time embedding must match ingest-time embedding. If nothing has
-    # been ingested yet the default is fine — the query will 409 anyway.
-    embedder_id = dataset.embedder or _default_embedder_id()
     try:
         embedder = _embedder_for_id(embedder_id)
     except (ValueError, EmbeddingError) as exc:
@@ -372,3 +506,44 @@ def _build_prompt(question: str, hits: list[dict]) -> str:
         lines.append(f"[{cid}] {text}\n")
     lines.append(f"\nQuestion: {question}")
     return "\n".join(lines)
+
+
+class IngestionRunOut(BaseModel):
+    """A single content-addressed ingestion run.
+
+    The UI uses this to render a "Cached" badge on the ingest form when
+    the user re-selects a (parser, chunker, embedder) combination that
+    has already been ingested for this dataset.
+    """
+
+    id: int
+    parser: str
+    chunker: str
+    embedder: str
+    content_hash: str
+    collection: str
+    status: str
+    timings: dict[str, float]
+    chunks_ingested: int
+    created_at: float
+
+
+@router.get("/{dataset_id}/ingestions", response_model=list[IngestionRunOut])
+def list_ingestions(dataset_id: int) -> list[IngestionRunOut]:
+    _require_dataset(dataset_id)
+    runs = list_runs_for_dataset(connect(), dataset_id)
+    return [
+        IngestionRunOut(
+            id=r.id,
+            parser=r.parser,
+            chunker=r.chunker_id,
+            embedder=r.embedder_id,
+            content_hash=r.content_hash,
+            collection=r.collection_name,
+            status=r.status,
+            timings=r.timings,
+            chunks_ingested=r.chunks_ingested,
+            created_at=r.created_at,
+        )
+        for r in runs
+    ]

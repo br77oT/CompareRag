@@ -71,6 +71,30 @@ MIGRATIONS: list[tuple[str, str]] = [
         ALTER TABLE datasets ADD COLUMN embedder TEXT NOT NULL DEFAULT '';
         """,
     ),
+    (
+        "0006_ingestion_runs",
+        # Slice 07 (ADR 0002): one row per (dataset, parser, chunker_id,
+        # embedder_id). content_hash is the dedup key; collection_name is
+        # the Qdrant collection that holds the embedded chunks. Same hash
+        # twice -> reuse the collection instead of re-ingesting.
+        """
+        CREATE TABLE IF NOT EXISTS ingestion_runs (
+            id               INTEGER PRIMARY KEY AUTOINCREMENT,
+            dataset_id       INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+            parser           TEXT NOT NULL,
+            chunker_id       TEXT NOT NULL,
+            embedder_id      TEXT NOT NULL,
+            content_hash     TEXT NOT NULL,
+            collection_name  TEXT NOT NULL,
+            status           TEXT NOT NULL,
+            timings          TEXT NOT NULL DEFAULT '{}',
+            chunks_ingested  INTEGER NOT NULL DEFAULT 0,
+            created_at       REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_runs_dataset_hash
+            ON ingestion_runs(dataset_id, content_hash);
+        """,
+    ),
 ]
 
 

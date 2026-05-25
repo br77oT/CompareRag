@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   api,
   RETRIEVERS,
+  type ChunkerEntry,
   type Dataset,
   type EmbedderEntry,
   type GeneratorEntry,
+  type IngestionRun,
   type QueryResponse,
   type RetrieverName,
 } from "@/lib/api";
@@ -26,10 +28,28 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
   const [generator, setGenerator] = useState<string>("");
   const [embedders, setEmbedders] = useState<EmbedderEntry[]>([]);
   const [embedder, setEmbedder] = useState<string>("");
+  const [chunkers, setChunkers] = useState<ChunkerEntry[]>([]);
+  const [chunker, setChunker] = useState<string>("");
+  const [ingestions, setIngestions] = useState<IngestionRun[]>([]);
   const [answer, setAnswer] = useState<QueryResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [ingestStatus, setIngestStatus] = useState<string | null>(null);
+
+  // Slice 07: a "Cached" badge appears when the currently-selected
+  // (parser, chunker, embedder) tuple already has a done IngestionRun.
+  // Parser is fixed to 'docling' in the UI today; if/when more parsers
+  // land the comparison gains a third axis.
+  const isCached = useMemo(() => {
+    if (!chunker || !embedder) return false;
+    return ingestions.some(
+      (r) =>
+        r.status === "done" &&
+        r.parser === "docling" &&
+        r.chunker === chunker &&
+        r.embedder === embedder,
+    );
+  }, [ingestions, chunker, embedder]);
 
   useEffect(() => {
     void (async () => {
@@ -62,8 +82,32 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
         // /embedders outage shouldn't block the page.
       }
     })();
+    void (async () => {
+      try {
+        const cks = await api.listChunkers();
+        setChunkers(cks);
+        const firstAvailable = cks.find((c) => c.available);
+        if (firstAvailable) setChunker(firstAvailable.id);
+      } catch {
+        // /chunkers outage shouldn't block the page.
+      }
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (datasetId === null) {
+      setIngestions([]);
+      return;
+    }
+    void (async () => {
+      try {
+        setIngestions(await api.listIngestions(datasetId));
+      } catch {
+        setIngestions([]);
+      }
+    })();
+  }, [datasetId]);
 
   async function handleIngest() {
     if (!pdfPath || datasetId === null) return;
@@ -71,10 +115,17 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
     setError(null);
     setIngestStatus(null);
     try {
-      const r = await api.ingest(datasetId, pdfPath, embedder || undefined);
+      const r = await api.ingest(datasetId, pdfPath, {
+        chunker: chunker || undefined,
+        embedder: embedder || undefined,
+      });
+      const prefix = r.cached ? "cache hit:" : "ingested";
       setIngestStatus(
-        `ingested ${r.chunks_ingested} chunks into ${r.collection} (embedder: ${r.embedder})`,
+        `${prefix} ${r.chunks_ingested} chunks in ${r.collection} ` +
+          `(chunker: ${r.chunker}, embedder: ${r.embedder})`,
       );
+      // Refresh the cached-runs list so the badge updates immediately.
+      setIngestions(await api.listIngestions(datasetId));
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -89,12 +140,11 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
     setAnswer(null);
     try {
       setAnswer(
-        await api.query(
-          datasetId,
-          question,
-          retriever,
-          generator || undefined,
-        ),
+        await api.query(datasetId, question, retriever, {
+          generator: generator || undefined,
+          chunker: chunker || undefined,
+          embedder: embedder || undefined,
+        }),
       );
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -135,37 +185,76 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
 
       <Card>
         <CardHeader>
-          <CardTitle>1. Ingest a PDF</CardTitle>
+          <CardTitle className="flex items-center justify-between">
+            <span>1. Ingest a PDF</span>
+            {isCached && (
+              <span
+                aria-label="cached"
+                className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-700"
+              >
+                Cached
+              </span>
+            )}
+          </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          <div>
-            <label
-              htmlFor="embedder"
-              className="block text-xs font-semibold uppercase text-slate-500"
-            >
-              Embedder
-            </label>
-            <select
-              id="embedder"
-              aria-label="embedder"
-              className="mt-1 w-full rounded border border-slate-200 p-2 text-sm"
-              value={embedder}
-              onChange={(e) => setEmbedder(e.target.value)}
-            >
-              {embedders.length === 0 && <option value="">(loading…)</option>}
-              {embedders.map((e) => (
-                <option
-                  key={e.id}
-                  value={e.id}
-                  disabled={!e.available}
-                  title={e.available ? undefined : e.reason}
-                >
-                  {e.available
-                    ? `${e.label} (${e.dimension}d)`
-                    : `${e.label} — ${e.reason}`}
-                </option>
-              ))}
-            </select>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label
+                htmlFor="chunker"
+                className="block text-xs font-semibold uppercase text-slate-500"
+              >
+                Chunker
+              </label>
+              <select
+                id="chunker"
+                aria-label="chunker"
+                className="mt-1 w-full rounded border border-slate-200 p-2 text-sm"
+                value={chunker}
+                onChange={(e) => setChunker(e.target.value)}
+              >
+                {chunkers.length === 0 && <option value="">(loading…)</option>}
+                {chunkers.map((c) => (
+                  <option
+                    key={c.id}
+                    value={c.id}
+                    disabled={!c.available}
+                    title={c.available ? undefined : c.reason}
+                  >
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label
+                htmlFor="embedder"
+                className="block text-xs font-semibold uppercase text-slate-500"
+              >
+                Embedder
+              </label>
+              <select
+                id="embedder"
+                aria-label="embedder"
+                className="mt-1 w-full rounded border border-slate-200 p-2 text-sm"
+                value={embedder}
+                onChange={(e) => setEmbedder(e.target.value)}
+              >
+                {embedders.length === 0 && <option value="">(loading…)</option>}
+                {embedders.map((e) => (
+                  <option
+                    key={e.id}
+                    value={e.id}
+                    disabled={!e.available}
+                    title={e.available ? undefined : e.reason}
+                  >
+                    {e.available
+                      ? `${e.label} (${e.dimension}d)`
+                      : `${e.label} — ${e.reason}`}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
           <Input
             placeholder="/absolute/path/to/file.pdf"
