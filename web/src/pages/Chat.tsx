@@ -1,0 +1,118 @@
+import { useState } from "react";
+import { api, type QueryResponse } from "@/lib/api";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+
+export function Chat() {
+  const [pdfPath, setPdfPath] = useState("");
+  const [question, setQuestion] = useState("");
+  const [answer, setAnswer] = useState<QueryResponse | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [ingestStatus, setIngestStatus] = useState<string | null>(null);
+
+  async function handleIngest() {
+    if (!pdfPath) return;
+    setBusy(true);
+    setError(null);
+    setIngestStatus(null);
+    try {
+      const r = await api.ingest(pdfPath);
+      setIngestStatus(`ingested ${r.chunks_ingested} chunks into ${r.collection}`);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAsk() {
+    if (!question) return;
+    setBusy(true);
+    setError(null);
+    setAnswer(null);
+    try {
+      setAnswer(await api.query(question));
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-6 p-6">
+      <h1 className="text-2xl font-bold">BenchRag — Walking skeleton</h1>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>1. Ingest a PDF</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <Input
+            placeholder="/absolute/path/to/file.pdf"
+            value={pdfPath}
+            onChange={(e) => setPdfPath(e.target.value)}
+            aria-label="pdf path"
+          />
+          <Button onClick={handleIngest} disabled={busy || !pdfPath}>
+            Ingest
+          </Button>
+          {ingestStatus && <p className="text-sm text-emerald-700">{ingestStatus}</p>}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>2. Ask a question</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <Input
+            placeholder="What does the document say about …?"
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && !busy && handleAsk()}
+            aria-label="question"
+          />
+          <Button onClick={handleAsk} disabled={busy || !question}>
+            Ask
+          </Button>
+        </CardContent>
+      </Card>
+
+      {error && (
+        <Card>
+          <CardContent>
+            <p className="text-sm text-red-600">{error}</p>
+          </CardContent>
+        </Card>
+      )}
+
+      {answer && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Answer</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <p className="whitespace-pre-wrap text-sm">{answer.answer}</p>
+            <div className="space-y-2">
+              <h4 className="text-xs font-semibold uppercase text-slate-500">Sources</h4>
+              <ul className="space-y-2">
+                {answer.retrieved.map((r) => (
+                  <li key={r.chunk_id} className="rounded border border-slate-100 p-2 text-xs">
+                    <div className="flex justify-between font-mono text-slate-500">
+                      <span>{r.chunk_id}</span>
+                      <span>score {r.score.toFixed(3)}</span>
+                    </div>
+                    <p className="mt-1 line-clamp-3">{r.text}</p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
