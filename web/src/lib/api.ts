@@ -11,6 +11,25 @@ export type RetrievedChunk = {
 export type QueryResponse = {
   answer: string;
   retrieved: RetrievedChunk[];
+  trace_id: number;
+};
+
+export type TraceStage = {
+  stage_name: string;
+  started_at: number;
+  duration_ms: number;
+};
+
+export type Trace = {
+  id: number;
+  dataset_id: number;
+  stages: TraceStage[];
+  retrieval_results: RetrievedChunk[];
+  prompt: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  answer: string;
+  created_at: number;
 };
 
 export type IngestResponse = {
@@ -68,4 +87,5 @@ export const api = {
       method: "POST",
       jsonBody: { question },
     }),
+  getTrace: (id: number) => request<Trace>(`/traces/${id}`),
 };

@@ -1,11 +1,15 @@
 import { useState } from "react";
 import { Chat } from "./pages/Chat";
 import { Datasets } from "./pages/Datasets";
+import { Trace } from "./pages/Trace";
 
-type Tab = "chat" | "datasets";
+type View =
+  | { kind: "datasets" }
+  | { kind: "chat" }
+  | { kind: "trace"; traceId: number };
 
 export function App() {
-  const [tab, setTab] = useState<Tab>("datasets");
+  const [view, setView] = useState<View>({ kind: "datasets" });
 
   return (
     <div>
@@ -15,22 +19,28 @@ export function App() {
       >
         <button
           type="button"
-          aria-current={tab === "datasets" ? "page" : undefined}
-          onClick={() => setTab("datasets")}
-          className={tab === "datasets" ? "font-semibold" : "text-slate-500"}
+          aria-current={view.kind === "datasets" ? "page" : undefined}
+          onClick={() => setView({ kind: "datasets" })}
+          className={view.kind === "datasets" ? "font-semibold" : "text-slate-500"}
         >
           Datasets
         </button>
         <button
           type="button"
-          aria-current={tab === "chat" ? "page" : undefined}
-          onClick={() => setTab("chat")}
-          className={tab === "chat" ? "font-semibold" : "text-slate-500"}
+          aria-current={view.kind === "chat" ? "page" : undefined}
+          onClick={() => setView({ kind: "chat" })}
+          className={view.kind === "chat" ? "font-semibold" : "text-slate-500"}
         >
           Chat
         </button>
       </nav>
-      {tab === "datasets" ? <Datasets onSelect={() => setTab("chat")} /> : <Chat />}
+      {view.kind === "datasets" && <Datasets onSelect={() => setView({ kind: "chat" })} />}
+      {view.kind === "chat" && (
+        <Chat onViewTrace={(traceId) => setView({ kind: "trace", traceId })} />
+      )}
+      {view.kind === "trace" && (
+        <Trace traceId={view.traceId} onBack={() => setView({ kind: "chat" })} />
+      )}
     </div>
   );
 }

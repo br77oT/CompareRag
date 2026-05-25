@@ -4,7 +4,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
-export function Chat() {
+type ChatProps = {
+  onViewTrace?: (traceId: number) => void;
+};
+
+export function Chat({ onViewTrace }: ChatProps = {}) {
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [datasetId, setDatasetId] = useState<number | null>(null);
   const [pdfPath, setPdfPath] = useState("");
@@ -133,7 +137,19 @@ export function Chat() {
       {answer && (
         <Card>
           <CardHeader>
-            <CardTitle>Answer</CardTitle>
+            <CardTitle className="flex items-center justify-between">
+              <span>Answer</span>
+              {onViewTrace && (
+                <button
+                  type="button"
+                  onClick={() => onViewTrace(answer.trace_id)}
+                  className="text-xs font-normal text-blue-600 underline"
+                  aria-label="view trace"
+                >
+                  View Trace
+                </button>
+              )}
+            </CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
             <p className="whitespace-pre-wrap text-sm">{answer.answer}</p>

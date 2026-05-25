@@ -1,0 +1,31 @@
+"""Pydantic models for Trace + per-stage timing."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+
+class Stage(BaseModel):
+    """One leg of the query pipeline (embed_query / retrieve / generate / ...).
+
+    ``started_at`` is a unix timestamp (seconds, float). ``duration_ms`` is the
+    measured elapsed wall-clock time in milliseconds.
+    """
+
+    stage_name: str
+    started_at: float
+    duration_ms: int
+
+
+class Trace(BaseModel):
+    id: int
+    dataset_id: int
+    stages: list[dict[str, Any]] = Field(default_factory=list)
+    retrieval_results: list[dict[str, Any]] = Field(default_factory=list)
+    prompt: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    answer: str = ""
+    created_at: float

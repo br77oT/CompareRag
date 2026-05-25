@@ -25,6 +25,8 @@ from benchrag.ingestion.document_processor import parse_pdf
 from benchrag.settings import settings
 from benchrag.store import qdrant
 from benchrag.store.db import connect
+from benchrag.traces.service import save_trace
+from benchrag.traces.tracer import Tracer
 
 router = APIRouter(prefix="/datasets")
 
@@ -53,6 +55,7 @@ class RetrievedChunk(BaseModel):
 class QueryResponse(BaseModel):
     answer: str
     retrieved: list[RetrievedChunk]
+    trace_id: int
 
 
 @functools.lru_cache(maxsize=1)
@@ -103,21 +106,45 @@ def query(dataset_id: int, req: QueryRequest) -> QueryResponse:
     collection = _require_dataset(dataset_id)
 
     embedder = _embedder()
-    qvec = embedder.embed([req.question])[0]
-    hits = qdrant.search_dense(collection, qvec, k=settings.retrieval_top_k)
+    tracer = Tracer()
+
+    with tracer.stage("embed_query"):
+        qvec = embedder.embed([req.question])[0]
+
+    with tracer.stage("retrieve"):
+        hits = qdrant.search_dense(collection, qvec, k=settings.retrieval_top_k)
     if not hits:
         raise HTTPException(status_code=409, detail="no documents ingested yet")
 
     prompt = _build_prompt(req.question, hits)
     try:
-        out = chat(
-            messages=[
-                {"role": "system", "content": _SYSTEM_PROMPT},
-                {"role": "user", "content": prompt},
-            ]
-        )
+        with tracer.stage("generate"):
+            out = chat(
+                messages=[
+                    {"role": "system", "content": _SYSTEM_PROMPT},
+                    {"role": "user", "content": prompt},
+                ]
+            )
     except OllamaGenerationError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    usage = out.get("usage") or {}
+    tracer.retrieval_results = [dict(h) for h in hits]
+    tracer.prompt = prompt
+    tracer.prompt_tokens = int(usage.get("prompt_tokens") or 0)
+    tracer.completion_tokens = int(usage.get("completion_tokens") or 0)
+    tracer.answer = out["answer"]
+
+    trace = save_trace(
+        connect(),
+        dataset_id=dataset_id,
+        stages=tracer.stages,
+        retrieval_results=tracer.retrieval_results,
+        prompt=tracer.prompt,
+        prompt_tokens=tracer.prompt_tokens,
+        completion_tokens=tracer.completion_tokens,
+        answer=tracer.answer,
+    )
 
     return QueryResponse(
         answer=out["answer"],
@@ -131,6 +158,7 @@ def query(dataset_id: int, req: QueryRequest) -> QueryResponse:
             )
             for h in hits
         ],
+        trace_id=trace.id,
     )
 
 

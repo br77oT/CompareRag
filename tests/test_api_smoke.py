@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from benchrag.api import datasets as datasets_api
 from benchrag.api import ingest_query
+from benchrag.api import traces as traces_api
 from benchrag.datasets.service import collection_name_for
 from benchrag.generation import ollama as ollama_gen
 from benchrag.ingestion import document_processor
@@ -41,6 +42,7 @@ def db(monkeypatch) -> sqlite3.Connection:
     monkeypatch.setattr(db_module, "connect", lambda: conn)
     monkeypatch.setattr(datasets_api, "connect", lambda: conn)
     monkeypatch.setattr(ingest_query, "connect", lambda: conn)
+    monkeypatch.setattr(traces_api, "connect", lambda: conn)
     yield conn
     conn.close()
 
@@ -157,6 +159,40 @@ def test_ingest_then_query_round_trip_under_dataset(db, monkeypatch, tmp_path):
     body = r.json()
     assert body["answer"] == "stub answer"
     assert body["retrieved"][0]["chunk_id"] == "c_1"
+    # Slice 03: every query writes a Trace row and surfaces its id.
+    assert isinstance(body["trace_id"], int) and body["trace_id"] > 0
+
+
+def test_query_writes_trace_with_embed_retrieve_generate_stages(db, monkeypatch, tmp_path):
+    hits = [{"chunk_id": "c_1", "text": "hello world", "score": 0.9, "heading_path": [], "page": 1}]
+    _install_pipeline_fakes(monkeypatch, hits)
+
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+
+    r = client.post(f"/datasets/{ds_id}/query", json={"question": "what?"})
+    trace_id = r.json()["trace_id"]
+
+    r = client.get(f"/traces/{trace_id}")
+    assert r.status_code == 200, r.text
+    trace = r.json()
+    assert trace["id"] == trace_id
+    assert trace["dataset_id"] == ds_id
+    stage_names = [s["stage_name"] for s in trace["stages"]]
+    assert stage_names == ["embed_query", "retrieve", "generate"]
+    for s in trace["stages"]:
+        assert s["duration_ms"] >= 0
+        assert "started_at" in s
+    assert trace["retrieval_results"][0]["chunk_id"] == "c_1"
+    assert "Question: what?" in trace["prompt"]
+    assert trace["answer"] == "stub answer"
+
+
+def test_get_trace_returns_404_for_unknown_id(db):
+    client = TestClient(create_app())
+    r = client.get("/traces/9999")
+    assert r.status_code == 404
 
 
 def test_ingest_unknown_dataset_returns_404(db):

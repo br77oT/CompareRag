@@ -25,6 +25,23 @@ MIGRATIONS: list[tuple[str, str]] = [
         );
         """,
     ),
+    (
+        "0002_traces",
+        """
+        CREATE TABLE IF NOT EXISTS traces (
+            id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+            dataset_id         INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+            stages             TEXT NOT NULL,
+            retrieval_results  TEXT NOT NULL,
+            prompt             TEXT NOT NULL,
+            prompt_tokens      INTEGER NOT NULL,
+            completion_tokens  INTEGER NOT NULL,
+            answer             TEXT NOT NULL,
+            created_at         REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_traces_dataset_id ON traces(dataset_id);
+        """,
+    ),
 ]
 
 

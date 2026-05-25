@@ -46,6 +46,7 @@ describe("Chat page", () => {
           retrieved: [
             { chunk_id: "c_x", text: "snippet", score: 0.87, heading_path: ["S"], page: 1 },
           ],
+          trace_id: 42,
         };
       }
       return null;
@@ -63,6 +64,34 @@ describe("Chat page", () => {
       "/api/datasets/7/query",
       expect.objectContaining({ method: "POST" }),
     );
+  });
+
+  it("shows a View Trace link with the response trace_id", async () => {
+    mockFetch((url) => {
+      if (url === "/api/datasets") {
+        return [{ id: 7, name: "ds-7", corpus_path: "/p", created_at: 1 }];
+      }
+      if (url === "/api/datasets/7/query") {
+        return {
+          answer: "the answer",
+          retrieved: [
+            { chunk_id: "c_x", text: "snippet", score: 0.87, heading_path: [], page: null },
+          ],
+          trace_id: 99,
+        };
+      }
+      return null;
+    });
+
+    const onViewTrace = vi.fn();
+    render(<Chat onViewTrace={onViewTrace} />);
+    await screen.findByDisplayValue("ds-7");
+    fireEvent.change(screen.getByLabelText(/question/i), { target: { value: "what?" } });
+    fireEvent.click(screen.getByRole("button", { name: /^ask$/i }));
+
+    const link = await screen.findByRole("button", { name: /view trace/i });
+    fireEvent.click(link);
+    expect(onViewTrace).toHaveBeenCalledWith(99);
   });
 
   it("surfaces API errors", async () => {
