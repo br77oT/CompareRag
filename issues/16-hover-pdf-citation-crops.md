@@ -1,6 +1,6 @@
 # 16 — Hover-to-source PDF crops on citations
 
-**Status:** needs-triage
+**Status:** in-progress
 **Type:** AFK
 
 ## What to build
