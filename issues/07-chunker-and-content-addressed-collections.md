@@ -1,6 +1,6 @@
 # 07 — Chunker registry + content-addressed Qdrant collections
 
-**Status:** needs-triage
+**Status:** in-progress
 **Type:** AFK
 
 ## What to build
