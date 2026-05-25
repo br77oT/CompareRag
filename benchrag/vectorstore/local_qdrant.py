@@ -1,0 +1,168 @@
+"""LocalQdrantStore — talks to a self-hosted Qdrant on ``settings.qdrant_url``.
+
+Extracted from the slice-01 ``benchrag.store.qdrant`` module unchanged in
+behaviour: same collection layout (named ``dense`` + ``sparse`` vectors),
+same point payload, same upsert / search shape. The only difference is
+that the client is now constructable so :class:`QdrantCloudStore` can
+share the implementation via subclassing.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from typing import TYPE_CHECKING, Any
+
+from benchrag.models.chunk import Chunk
+from benchrag.retrieval.sparse import SparseVector
+
+if TYPE_CHECKING:
+    from qdrant_client import QdrantClient
+
+
+DENSE_VECTOR_NAME = "dense"
+SPARSE_VECTOR_NAME = "sparse"
+
+
+class LocalQdrantStore:
+    """VectorStore backed by a local Qdrant instance."""
+
+    vector_store_id: str = "local_qdrant"
+
+    def __init__(
+        self,
+        *,
+        url: str,
+        api_key: str | None = None,
+        _client: Any | None = None,
+    ):
+        self._url = url
+        self._api_key = api_key
+        # ``_client`` is the injection seam used by tests; production builds
+        # construct the client lazily so test runs don't touch network.
+        self._client_override = _client
+
+    # ------------------------------------------------------------------ wiring
+
+    def _client(self) -> QdrantClient:
+        if self._client_override is not None:
+            return self._client_override
+        from qdrant_client import QdrantClient
+
+        if self._api_key:
+            return QdrantClient(url=self._url, api_key=self._api_key)
+        return QdrantClient(url=self._url)
+
+    def native_collection_name(self, logical_name: str) -> str:
+        """Qdrant accepts the logical name as-is."""
+        return logical_name
+
+    # ----------------------------------------------------------------- methods
+
+    def ensure_collection(self, collection: str, dimension: int) -> None:
+        from qdrant_client.http.models import (
+            Distance,
+            SparseVectorParams,
+            VectorParams,
+        )
+
+        client = self._client()
+        existing = {c.name for c in client.get_collections().collections}
+        name = self.native_collection_name(collection)
+        if name in existing:
+            return
+        client.create_collection(
+            collection_name=name,
+            vectors_config={
+                DENSE_VECTOR_NAME: VectorParams(size=dimension, distance=Distance.COSINE),
+            },
+            sparse_vectors_config={SPARSE_VECTOR_NAME: SparseVectorParams()},
+        )
+
+    def upsert(
+        self,
+        collection: str,
+        chunks: list[Chunk],
+        dense_vectors: list[list[float]],
+        sparse_vectors: list[SparseVector] | None = None,
+    ) -> None:
+        if not chunks:
+            return
+        if len(chunks) != len(dense_vectors):
+            raise ValueError("chunks and dense_vectors length mismatch")
+        if sparse_vectors is not None and len(sparse_vectors) != len(chunks):
+            raise ValueError("chunks and sparse_vectors length mismatch")
+
+        from qdrant_client.http.models import PointStruct
+        from qdrant_client.http.models import SparseVector as QdrantSparseVector
+
+        client = self._client()
+        name = self.native_collection_name(collection)
+        points = []
+        for i, (chunk, dvec) in enumerate(zip(chunks, dense_vectors, strict=True)):
+            vector: dict[str, Any] = {DENSE_VECTOR_NAME: dvec}
+            if sparse_vectors is not None:
+                sv = sparse_vectors[i]
+                vector[SPARSE_VECTOR_NAME] = QdrantSparseVector(
+                    indices=sv.indices, values=sv.values
+                )
+            points.append(
+                PointStruct(
+                    id=_point_id(chunk.chunk_id),
+                    vector=vector,
+                    payload={
+                        "chunk_id": chunk.chunk_id,
+                        "text": chunk.text,
+                        "heading_path": chunk.heading_path,
+                        "page": chunk.page,
+                        "source_path": chunk.source_path,
+                        "token_count": chunk.token_count,
+                    },
+                )
+            )
+        client.upsert(collection_name=name, points=points, wait=True)
+
+    def search_dense(
+        self, collection: str, query_vector: list[float], k: int
+    ) -> list[dict[str, Any]]:
+        from qdrant_client.http.models import NamedVector
+
+        client = self._client()
+        hits = client.search(
+            collection_name=self.native_collection_name(collection),
+            query_vector=NamedVector(name=DENSE_VECTOR_NAME, vector=query_vector),
+            limit=k,
+        )
+        return [{"score": h.score, **(h.payload or {})} for h in hits]
+
+    def search_sparse(
+        self, collection: str, sparse_vector: SparseVector, k: int
+    ) -> list[dict[str, Any]]:
+        from qdrant_client.http.models import (
+            NamedSparseVector,
+            SparseVector as QdrantSparseVector,
+        )
+
+        client = self._client()
+        hits = client.search(
+            collection_name=self.native_collection_name(collection),
+            query_vector=NamedSparseVector(
+                name=SPARSE_VECTOR_NAME,
+                vector=QdrantSparseVector(
+                    indices=sparse_vector.indices, values=sparse_vector.values
+                ),
+            ),
+            limit=k,
+        )
+        return [{"score": h.score, **(h.payload or {})} for h in hits]
+
+    def delete_collection(self, collection: str) -> None:
+        client = self._client()
+        name = self.native_collection_name(collection)
+        existing = {c.name for c in client.get_collections().collections}
+        if name in existing:
+            client.delete_collection(collection_name=name)
+
+
+def _point_id(chunk_id: str) -> int:
+    """Qdrant point IDs must be int or UUID. Hash chunk_id to a stable 63-bit int."""
+    return int(hashlib.sha1(chunk_id.encode("utf-8")).hexdigest()[:15], 16)

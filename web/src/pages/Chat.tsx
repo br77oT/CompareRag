@@ -9,6 +9,7 @@ import {
   type IngestionRun,
   type QueryResponse,
   type RetrieverName,
+  type VectorStoreEntry,
 } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -30,6 +31,8 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
   const [embedder, setEmbedder] = useState<string>("");
   const [chunkers, setChunkers] = useState<ChunkerEntry[]>([]);
   const [chunker, setChunker] = useState<string>("");
+  const [vectorStores, setVectorStores] = useState<VectorStoreEntry[]>([]);
+  const [vectorStore, setVectorStore] = useState<string>("");
   const [ingestions, setIngestions] = useState<IngestionRun[]>([]);
   const [answer, setAnswer] = useState<QueryResponse | null>(null);
   const [busy, setBusy] = useState(false);
@@ -37,19 +40,21 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
   const [ingestStatus, setIngestStatus] = useState<string | null>(null);
 
   // Slice 07: a "Cached" badge appears when the currently-selected
-  // (parser, chunker, embedder) tuple already has a done IngestionRun.
-  // Parser is fixed to 'docling' in the UI today; if/when more parsers
-  // land the comparison gains a third axis.
+  // (parser, chunker, embedder, vector_store) tuple already has a done
+  // IngestionRun. Slice 15 added vector_store as the fourth dimension —
+  // the same chunks ingested into local Qdrant and Pinecone are two
+  // distinct cached runs.
   const isCached = useMemo(() => {
-    if (!chunker || !embedder) return false;
+    if (!chunker || !embedder || !vectorStore) return false;
     return ingestions.some(
       (r) =>
         r.status === "done" &&
         r.parser === "docling" &&
         r.chunker === chunker &&
-        r.embedder === embedder,
+        r.embedder === embedder &&
+        r.vector_store === vectorStore,
     );
-  }, [ingestions, chunker, embedder]);
+  }, [ingestions, chunker, embedder, vectorStore]);
 
   useEffect(() => {
     void (async () => {
@@ -92,6 +97,16 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
         // /chunkers outage shouldn't block the page.
       }
     })();
+    void (async () => {
+      try {
+        const vs = await api.listVectorStores();
+        setVectorStores(vs);
+        const firstAvailable = vs.find((v) => v.available);
+        if (firstAvailable) setVectorStore(firstAvailable.id);
+      } catch {
+        // /vector_stores outage shouldn't block the page.
+      }
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -118,11 +133,13 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
       const r = await api.ingest(datasetId, pdfPath, {
         chunker: chunker || undefined,
         embedder: embedder || undefined,
+        vector_store: vectorStore || undefined,
       });
       const prefix = r.cached ? "cache hit:" : "ingested";
       setIngestStatus(
         `${prefix} ${r.chunks_ingested} chunks in ${r.collection} ` +
-          `(chunker: ${r.chunker}, embedder: ${r.embedder})`,
+          `(chunker: ${r.chunker}, embedder: ${r.embedder}, ` +
+          `store: ${r.vector_store})`,
       );
       // Refresh the cached-runs list so the badge updates immediately.
       setIngestions(await api.listIngestions(datasetId));
@@ -144,6 +161,7 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
           generator: generator || undefined,
           chunker: chunker || undefined,
           embedder: embedder || undefined,
+          vector_store: vectorStore || undefined,
         }),
       );
     } catch (e: unknown) {
@@ -255,6 +273,35 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
                 ))}
               </select>
             </div>
+          </div>
+          <div>
+            <label
+              htmlFor="vector_store"
+              className="block text-xs font-semibold uppercase text-slate-500"
+            >
+              Vector store
+            </label>
+            <select
+              id="vector_store"
+              aria-label="vector store"
+              className="mt-1 w-full rounded border border-slate-200 p-2 text-sm"
+              value={vectorStore}
+              onChange={(e) => setVectorStore(e.target.value)}
+            >
+              {vectorStores.length === 0 && (
+                <option value="">(loading…)</option>
+              )}
+              {vectorStores.map((v) => (
+                <option
+                  key={v.id}
+                  value={v.id}
+                  disabled={!v.available}
+                  title={v.available ? undefined : v.reason}
+                >
+                  {v.available ? v.label : `${v.label} — ${v.reason}`}
+                </option>
+              ))}
+            </select>
           </div>
           <Input
             placeholder="/absolute/path/to/file.pdf"

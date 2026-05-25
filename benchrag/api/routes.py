@@ -10,6 +10,7 @@ from benchrag.api.embedders import router as embedders_router
 from benchrag.api.generators import router as generators_router
 from benchrag.api.ingest_query import router as ingest_query_router
 from benchrag.api.traces import router as traces_router
+from benchrag.api.vector_stores import router as vector_stores_router
 
 api_router = APIRouter()
 api_router.include_router(datasets_router, tags=["datasets"])
@@ -18,3 +19,4 @@ api_router.include_router(traces_router, tags=["traces"])
 api_router.include_router(generators_router, tags=["generators"])
 api_router.include_router(embedders_router, tags=["embedders"])
 api_router.include_router(chunkers_router, tags=["chunkers"])
+api_router.include_router(vector_stores_router, tags=["vector_stores"])

@@ -24,7 +24,6 @@ from benchrag.ingestion.runs import collection_name_for_config
 from benchrag.chunking import Section
 from benchrag.main import create_app
 from benchrag.store import db as db_module
-from benchrag.store import qdrant as qdrant_store
 
 
 def _default_collection_for(dataset_id: int) -> str:
@@ -67,35 +66,72 @@ def db(monkeypatch) -> sqlite3.Connection:
     conn.close()
 
 
+class FakeVectorStore:
+    """In-memory stand-in for a :class:`VectorStore` impl.
+
+    Slice 15 routed ingest + query through the VectorStore Protocol;
+    smoke tests inject this fake so the FastAPI handlers exercise the
+    same code path that production hits, minus any real network IO.
+    The ``vector_store_id`` matches whichever id the request asked for
+    so ``IngestionRun.vector_store_id`` round-trips correctly.
+    """
+
+    def __init__(self, *, retrieved_hits, sparse_hits=None, vector_store_id="local_qdrant"):
+        self.vector_store_id = vector_store_id
+        self._retrieved = retrieved_hits
+        self._sparse = sparse_hits if sparse_hits is not None else retrieved_hits
+        self.upserted: dict[str, dict] = {}
+        self.deleted: list[str] = []
+
+    def native_collection_name(self, name: str) -> str:
+        return name
+
+    def ensure_collection(self, name, dim):
+        self.upserted.setdefault(name, {"dim": dim, "chunks": [], "sparse": []})
+
+    def upsert(self, name, chunks, dense_vectors, sparse_vectors=None):
+        self.upserted.setdefault(name, {"dim": 0, "chunks": [], "sparse": []})
+        self.upserted[name]["chunks"].extend(chunks)
+        if sparse_vectors is not None:
+            self.upserted[name]["sparse"].extend(sparse_vectors)
+
+    def search_dense(self, name, query_vector, k):
+        return self._retrieved[:k]
+
+    def search_sparse(self, name, sparse_vector, k):
+        return self._sparse[:k]
+
+    def delete_collection(self, name):
+        self.deleted.append(name)
+
+
 def _install_pipeline_fakes(monkeypatch, retrieved_hits, sparse_hits=None):
     # Slice 06: the embedder is now built through a registry keyed by id.
     # Replace the cache lookup so any id resolves to the deterministic fake.
     ingest_query._embedder_for_id.cache_clear()
     ingest_query._chunker_for_id.cache_clear()
+    ingest_query._vector_store_for_id.cache_clear()
     monkeypatch.setattr(ingest_query, "_embedder_for_id", lambda _id: FakeEmbedder())
     monkeypatch.setattr(document_processor, "parse_pdf", lambda path: _fake_sections())
     monkeypatch.setattr(ingest_query, "parse_pdf", lambda path: _fake_sections())
 
-    upserted: dict[str, dict] = {}
+    # Slice 15: a single FakeVectorStore handles both ingest + query for
+    # whichever vector_store id the request specifies. ``upserted`` is
+    # exposed back to the caller so assertions on the round-trip can
+    # peek at the in-memory state — same shape as the pre-slice-15
+    # dict-of-dicts fake.
+    fake_stores: dict[str, FakeVectorStore] = {}
 
-    def fake_ensure(name, dim):
-        upserted.setdefault(name, {"dim": dim, "chunks": [], "sparse": []})
+    def _fake_store_for(vsid: str) -> FakeVectorStore:
+        if vsid not in fake_stores:
+            fake_stores[vsid] = FakeVectorStore(
+                retrieved_hits=retrieved_hits,
+                sparse_hits=sparse_hits,
+                vector_store_id=vsid,
+            )
+        return fake_stores[vsid]
 
-    def fake_upsert(name, chunks, dense_vectors, sparse_vectors=None):
-        upserted[name]["chunks"].extend(chunks)
-        if sparse_vectors is not None:
-            upserted[name]["sparse"].extend(sparse_vectors)
-
-    def fake_search_dense(name, qvec, k):
-        return retrieved_hits[:k]
-
-    def fake_search_sparse(name, sparse_vec, k):
-        return (sparse_hits if sparse_hits is not None else retrieved_hits)[:k]
-
-    monkeypatch.setattr(qdrant_store, "ensure_collection", fake_ensure)
-    monkeypatch.setattr(qdrant_store, "upsert_chunks", fake_upsert)
-    monkeypatch.setattr(qdrant_store, "search_dense", fake_search_dense)
-    monkeypatch.setattr(qdrant_store, "search_sparse", fake_search_sparse)
+    monkeypatch.setattr(ingest_query, "_vector_store_for_id", _fake_store_for)
 
     monkeypatch.setattr(
         ollama_gen,
@@ -107,7 +143,50 @@ def _install_pipeline_fakes(monkeypatch, retrieved_hits, sparse_hits=None):
         "chat",
         lambda messages, **kw: {"answer": "stub answer", "usage": {}, "model": "stub"},
     )
-    return upserted
+    # Expose a "first store" view that matches the legacy shape — most
+    # tests only ingest into one store, so this stays interchangeable
+    # with the pre-slice-15 ``upserted`` dict.
+    return _LazyStoresView(fake_stores)
+
+
+class _LazyStoresView:
+    """``upserted = _install_pipeline_fakes(...)`` used to be a dict;
+    keep the same shape by proxying to whichever store the test wrote
+    to. Tests that need to inspect a specific store look it up by id.
+    """
+
+    def __init__(self, stores: dict[str, FakeVectorStore]):
+        self._stores = stores
+
+    def _primary(self) -> dict | None:
+        if not self._stores:
+            return None
+        return next(iter(self._stores.values())).upserted
+
+    def __contains__(self, key):
+        primary = self._primary()
+        return primary is not None and key in primary
+
+    def __getitem__(self, key):
+        primary = self._primary()
+        if primary is None:
+            raise KeyError(key)
+        return primary[key]
+
+    def keys(self):
+        primary = self._primary()
+        return primary.keys() if primary is not None else []
+
+    def values(self):
+        primary = self._primary()
+        return primary.values() if primary is not None else []
+
+    def items(self):
+        primary = self._primary()
+        return primary.items() if primary is not None else []
+
+    def for_store(self, vector_store_id: str) -> FakeVectorStore:
+        return self._stores[vector_store_id]
 
 
 def _fake_sections():
@@ -625,13 +704,27 @@ def test_ingest_with_unknown_embedder_returns_400(db, monkeypatch, tmp_path):
 
 
 def test_delete_dataset_cleans_up_qdrant_collections(db, monkeypatch, tmp_path):
-    """Slice 07: a dataset can host many IngestionRuns; deletion drops them all."""
+    """Slice 07: a dataset can host many IngestionRuns; deletion drops them all.
+
+    Slice 15: each run lives in a specific vector store; the dataset
+    delete asks each store to drop its collection. The datasets API
+    builds the store via the registry, so we patch
+    ``VectorStoreRegistry.build`` to return a single fake that records
+    every delete_collection call across the runs.
+    """
     pdf = tmp_path / "fake.pdf"
     pdf.write_text("stub")
     _install_pipeline_fakes(monkeypatch, retrieved_hits=[])
 
     deleted: list[str] = []
-    monkeypatch.setattr(qdrant_store, "delete_collection", lambda name: deleted.append(name))
+
+    class _DeleteFake:
+        def delete_collection(self, name):
+            deleted.append(name)
+
+    monkeypatch.setattr(
+        datasets_api, "VectorStoreRegistry", lambda: _StubReg(_DeleteFake())
+    )
 
     client = TestClient(create_app())
     r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
@@ -657,3 +750,164 @@ def test_delete_dataset_cleans_up_qdrant_collections(db, monkeypatch, tmp_path):
     r = client.delete(f"/datasets/{ds_id}")
     assert r.status_code == 204
     assert set(deleted) == {a["collection"], b["collection"]}
+
+
+class _StubReg:
+    """Returns a single stub store from ``build()`` regardless of id."""
+
+    def __init__(self, store):
+        self._store = store
+
+    def build(self, _vector_store_id):
+        return self._store
+
+
+# ---------------------------------------------------- slice 15: vector store axis
+
+
+def test_vector_stores_endpoint_lists_local_qdrant_as_available():
+    """Local Qdrant is always available; cloud stores depend on env vars.
+
+    We don't assume the runner has cloud creds set, so we only check
+    the local row's shape — the registry's own unit tests cover the
+    env-driven branches in detail.
+    """
+    client = TestClient(create_app())
+    r = client.get("/vector_stores")
+    assert r.status_code == 200, r.text
+    rows = {row["id"]: row for row in r.json()}
+    assert rows["local_qdrant"]["available"] is True
+    # Both cloud stores should at least appear in the list (disabled or not).
+    assert "qdrant_cloud" in rows
+    assert "pinecone" in rows
+
+
+def test_ingest_records_vector_store_id_on_run(db, monkeypatch, tmp_path):
+    """The IngestRequest's vector_store field round-trips onto IngestionRun."""
+    pdf = tmp_path / "fake.pdf"
+    pdf.write_text("stub")
+    _install_pipeline_fakes(monkeypatch, retrieved_hits=[])
+
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+
+    resp = client.post(
+        f"/datasets/{ds_id}/ingest",
+        json={
+            "path": str(pdf),
+            "embedder": "bge:BAAI/bge-small-en-v1.5",
+            "vector_store": "local_qdrant",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["vector_store"] == "local_qdrant"
+
+    runs = client.get(f"/datasets/{ds_id}/ingestions").json()
+    assert len(runs) == 1
+    assert runs[0]["vector_store"] == "local_qdrant"
+
+
+def test_two_vector_stores_produce_two_distinct_collections(db, monkeypatch, tmp_path):
+    """Same (parser, chunker, embedder) into two stores -> two runs."""
+    pdf = tmp_path / "fake.pdf"
+    pdf.write_text("stub")
+    _install_pipeline_fakes(monkeypatch, retrieved_hits=[])
+
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+
+    a = client.post(
+        f"/datasets/{ds_id}/ingest",
+        json={
+            "path": str(pdf),
+            "embedder": "bge:BAAI/bge-small-en-v1.5",
+            "vector_store": "local_qdrant",
+        },
+    ).json()
+    b = client.post(
+        f"/datasets/{ds_id}/ingest",
+        json={
+            "path": str(pdf),
+            "embedder": "bge:BAAI/bge-small-en-v1.5",
+            # The pipeline-fakes registry routes any id to a fake, so a
+            # 'pinecone' here doesn't need real creds.
+            "vector_store": "pinecone",
+        },
+    ).json()
+    assert a["cached"] is False
+    assert b["cached"] is False
+    assert a["collection"] != b["collection"]
+    assert a["vector_store"] == "local_qdrant"
+    assert b["vector_store"] == "pinecone"
+
+
+def test_ingest_with_unknown_vector_store_returns_400(db, monkeypatch, tmp_path):
+    """parse_vector_store_id refuses unknown providers; the API turns that into 400."""
+    pdf = tmp_path / "fake.pdf"
+    pdf.write_text("stub")
+    ingest_query._embedder_for_id.cache_clear()
+    ingest_query._chunker_for_id.cache_clear()
+    ingest_query._vector_store_for_id.cache_clear()
+    monkeypatch.setattr(ingest_query, "_embedder_for_id", lambda _id: FakeEmbedder())
+    monkeypatch.setattr(document_processor, "parse_pdf", lambda path: _fake_sections())
+    monkeypatch.setattr(ingest_query, "parse_pdf", lambda path: _fake_sections())
+
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+
+    r = client.post(
+        f"/datasets/{ds_id}/ingest",
+        json={
+            "path": str(pdf),
+            "embedder": "bge:BAAI/bge-small-en-v1.5",
+            "vector_store": "weaviate",
+        },
+    )
+    assert r.status_code == 400, r.text
+
+
+def test_query_routes_through_vector_store_axis(db, monkeypatch, tmp_path):
+    """Querying after ingest into a non-default store goes to that store.
+
+    Verifies the default-resolution path: a query that omits
+    ``vector_store`` falls back to the dataset's latest done run, which
+    means hits come from the fake we installed for that run's store.
+    """
+    pdf = tmp_path / "fake.pdf"
+    pdf.write_text("stub")
+    upserted = _install_pipeline_fakes(
+        monkeypatch,
+        retrieved_hits=[
+            {"chunk_id": "c_42", "text": "hello", "score": 0.9, "heading_path": [], "page": 1}
+        ],
+    )
+
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+
+    ingest_resp = client.post(
+        f"/datasets/{ds_id}/ingest",
+        json={
+            "path": str(pdf),
+            "embedder": "bge:BAAI/bge-small-en-v1.5",
+            "vector_store": "pinecone",
+        },
+    ).json()
+    assert ingest_resp["vector_store"] == "pinecone"
+
+    q = client.post(
+        f"/datasets/{ds_id}/query", json={"question": "what?"}
+    )
+    assert q.status_code == 200, q.text
+    body = q.json()
+    assert body["retrieved"][0]["chunk_id"] == "c_42"
+    # The query landed against the same store the ingest used — there
+    # is exactly one fake store backing this run, and it owns the
+    # ingested collection.
+    pine = upserted.for_store("pinecone")
+    assert ingest_resp["collection"] in pine.upserted

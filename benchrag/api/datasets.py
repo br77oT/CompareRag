@@ -20,8 +20,8 @@ from benchrag.datasets.service import (
     list_datasets,
 )
 from benchrag.ingestion.runs import list_runs_for_dataset
-from benchrag.store import qdrant
 from benchrag.store.db import connect
+from benchrag.vectorstore import VectorStoreRegistry
 
 router = APIRouter(prefix="/datasets")
 
@@ -62,12 +62,16 @@ def delete_endpoint(dataset_id: int) -> None:
     except DatasetNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    # Best-effort Qdrant cleanup across every IngestionRun's collection;
-    # SQLite row removal is the source of truth.
+    # Best-effort cleanup across every IngestionRun's collection in its
+    # respective vector store; the SQLite row removal is the source of
+    # truth. If a store can't be built (cloud key has rotated away
+    # between ingest and delete) we still drop the SQLite row.
+    registry = VectorStoreRegistry()
     for run in list_runs_for_dataset(conn, dataset_id):
         try:
-            qdrant.delete_collection(run.collection_name)
-        except Exception:  # noqa: BLE001 — Qdrant may be down; don't block row delete.
+            store = registry.build(run.vector_store_id)
+            store.delete_collection(run.collection_name)
+        except Exception:  # noqa: BLE001 — store may be down or creds missing.
             pass
 
     delete_dataset(conn, dataset_id)

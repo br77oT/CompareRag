@@ -73,12 +73,20 @@ export type ChunkerEntry = {
   reason: string;
 };
 
+export type VectorStoreEntry = {
+  id: string;
+  label: string;
+  available: boolean;
+  reason: string;
+};
+
 export type IngestResponse = {
   chunks_ingested: number;
   collection: string;
   parser: string;
   chunker: string;
   embedder: string;
+  vector_store: string;
   cached: boolean;
 };
 
@@ -87,6 +95,7 @@ export type IngestionRun = {
   parser: string;
   chunker: string;
   embedder: string;
+  vector_store: string;
   content_hash: string;
   collection: string;
   status: string;
@@ -139,7 +148,12 @@ export const api = {
   ingest: (
     datasetId: number,
     path: string,
-    opts: { chunker?: string; embedder?: string; parser?: string } = {},
+    opts: {
+      chunker?: string;
+      embedder?: string;
+      parser?: string;
+      vector_store?: string;
+    } = {},
   ) =>
     request<IngestResponse>(`/datasets/${datasetId}/ingest`, {
       method: "POST",
@@ -156,6 +170,7 @@ export const api = {
       chunker?: string;
       embedder?: string;
       parser?: string;
+      vector_store?: string;
     } = {},
   ) =>
     request<QueryResponse>(`/datasets/${datasetId}/query`, {
@@ -166,4 +181,5 @@ export const api = {
   listGenerators: () => request<GeneratorEntry[]>("/generators"),
   listEmbedders: () => request<EmbedderEntry[]>("/embedders"),
   listChunkers: () => request<ChunkerEntry[]>("/chunkers"),
+  listVectorStores: () => request<VectorStoreEntry[]>("/vector_stores"),
 };

@@ -82,6 +82,37 @@ class TestContentHashAndCollectionName:
         )
         assert a != b
 
+    def test_different_vector_store_produces_different_hash(self):
+        """Slice 15: the same chunks ingested into two stores are two runs."""
+        a = content_hash_for(
+            parser="docling",
+            chunker_id="x:",
+            embedder_id="y:",
+            vector_store_id="local_qdrant",
+        )
+        b = content_hash_for(
+            parser="docling",
+            chunker_id="x:",
+            embedder_id="y:",
+            vector_store_id="pinecone",
+        )
+        assert a != b
+
+    def test_default_vector_store_matches_explicit_local_qdrant(self):
+        """Backward compat: callers that don't pass vector_store_id hash
+        the same as those that explicitly pass ``local_qdrant`` — that's
+        what the migration 0008 backfill relies on for existing rows."""
+        a = content_hash_for(
+            parser="docling", chunker_id="x:", embedder_id="y:"
+        )
+        b = content_hash_for(
+            parser="docling",
+            chunker_id="x:",
+            embedder_id="y:",
+            vector_store_id="local_qdrant",
+        )
+        assert a == b
+
     def test_collection_name_includes_dataset_id_and_hash_prefix(self):
         name = collection_name_for_config(
             dataset_id=7,
@@ -204,6 +235,43 @@ class TestIngestionRunService:
             )
             is None
         )
+
+    def test_start_records_vector_store_id_and_finds_by_it(
+        self, conn: sqlite3.Connection
+    ):
+        """Slice 15: vector_store_id is part of the IngestionRun tuple.
+
+        Two ingests of the same (parser, chunker, embedder) but
+        different vector_store_id produce two distinct runs.
+        """
+        ds = create_dataset(conn, name="ds", corpus_path="/p")
+        kw = dict(
+            parser="docling",
+            chunker_id='structure:{"target_tokens":512}',
+            embedder_id="bge:BAAI/bge-small-en-v1.5",
+        )
+        a = start_ingestion_run(
+            conn, dataset_id=ds.id, vector_store_id="local_qdrant", **kw
+        )
+        complete_ingestion_run(conn, a.id, timings={}, chunks_ingested=1)
+        b = start_ingestion_run(
+            conn, dataset_id=ds.id, vector_store_id="pinecone", **kw
+        )
+        complete_ingestion_run(conn, b.id, timings={}, chunks_ingested=1)
+
+        assert a.id != b.id
+        assert a.vector_store_id == "local_qdrant"
+        assert b.vector_store_id == "pinecone"
+        assert a.content_hash != b.content_hash
+        # find_done_run scopes by vector_store_id too.
+        found_local = find_done_run(
+            conn, dataset_id=ds.id, vector_store_id="local_qdrant", **kw
+        )
+        found_pine = find_done_run(
+            conn, dataset_id=ds.id, vector_store_id="pinecone", **kw
+        )
+        assert found_local is not None and found_local.id == a.id
+        assert found_pine is not None and found_pine.id == b.id
 
     def test_list_runs_returns_all_for_dataset(self, conn: sqlite3.Connection):
         ds = create_dataset(conn, name="ds", corpus_path="/p")

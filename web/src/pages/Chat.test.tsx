@@ -28,6 +28,7 @@ describe("Chat page", () => {
       if (url === "/api/generators") return [];
       if (url === "/api/embedders") return [];
       if (url === "/api/chunkers") return [];
+      if (url === "/api/vector_stores") return [];
       if (url.match(/\/api\/datasets\/\d+\/ingestions$/)) return [];
       return [];
     });
@@ -47,6 +48,7 @@ describe("Chat page", () => {
       if (url === "/api/generators") return [];
       if (url === "/api/embedders") return [];
       if (url === "/api/chunkers") return [];
+      if (url === "/api/vector_stores") return [];
       if (url.match(/\/api\/datasets\/\d+\/ingestions$/)) return [];
       if (url === "/api/datasets/7/query") {
         return {
@@ -89,6 +91,8 @@ describe("Chat page", () => {
       if (url === "/api/generators") return { ok: true, json: async () => [] };
       if (url === "/api/embedders") return { ok: true, json: async () => [] };
       if (url === "/api/chunkers") return { ok: true, json: async () => [] };
+      if (url === "/api/vector_stores")
+        return { ok: true, json: async () => [] };
       if (url.match(/\/api\/datasets\/\d+\/ingestions$/))
         return { ok: true, json: async () => [] };
       return {
@@ -133,6 +137,8 @@ describe("Chat page", () => {
       }
       if (url === "/api/embedders") return { ok: true, json: async () => [] };
       if (url === "/api/chunkers") return { ok: true, json: async () => [] };
+      if (url === "/api/vector_stores")
+        return { ok: true, json: async () => [] };
       if (url.match(/\/api\/datasets\/\d+\/ingestions$/))
         return { ok: true, json: async () => [] };
       if (url === "/api/generators") {
@@ -210,6 +216,8 @@ describe("Chat page", () => {
       }
       if (url === "/api/generators") return { ok: true, json: async () => [] };
       if (url === "/api/chunkers") return { ok: true, json: async () => [] };
+      if (url === "/api/vector_stores")
+        return { ok: true, json: async () => [] };
       if (url.match(/\/api\/datasets\/\d+\/ingestions$/))
         return { ok: true, json: async () => [] };
       if (url === "/api/embedders") {
@@ -330,10 +338,23 @@ describe("Chat page", () => {
           ],
         };
       }
+      if (url === "/api/vector_stores") {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: "local_qdrant",
+              label: "Local Qdrant",
+              available: true,
+              reason: "",
+            },
+          ],
+        };
+      }
       if (url.match(/\/api\/datasets\/\d+\/ingestions$/)) {
-        // Existing run for (docling, structure:512, bge:small) — the first
-        // available chunker + embedder ends up pre-selected, so the badge
-        // should render on mount.
+        // Existing run for (docling, structure:512, bge:small, local_qdrant)
+        // — the first available chunker + embedder + vector_store ends up
+        // pre-selected, so the badge should render on mount.
         return {
           ok: true,
           json: async () => [
@@ -342,6 +363,7 @@ describe("Chat page", () => {
               parser: "docling",
               chunker: 'structure:{"target_tokens":512}',
               embedder: "bge:BAAI/bge-small-en-v1.5",
+              vector_store: "local_qdrant",
               content_hash: "abc",
               collection: "dataset_7__abc",
               status: "done",
@@ -392,6 +414,116 @@ describe("Chat page", () => {
     expect(body.embedder).toBe("bge:BAAI/bge-small-en-v1.5");
   });
 
+  it("renders the vector store dropdown, disables unavailable backends, and forwards selection on ingest", async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    globalThis.fetch = vi.fn().mockImplementation(async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      if (url === "/api/datasets") {
+        return {
+          ok: true,
+          json: async () => [{ id: 7, name: "ds-7", corpus_path: "/p", created_at: 1 }],
+        };
+      }
+      if (url === "/api/generators") return { ok: true, json: async () => [] };
+      if (url === "/api/embedders") {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: "bge:BAAI/bge-small-en-v1.5",
+              label: "bge:BAAI/bge-small-en-v1.5",
+              available: true,
+              reason: "",
+              dimension: 384,
+            },
+          ],
+        };
+      }
+      if (url === "/api/chunkers") {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: 'structure:{"target_tokens":512}',
+              label: 'structure:{"target_tokens":512}',
+              available: true,
+              reason: "",
+            },
+          ],
+        };
+      }
+      if (url.match(/\/api\/datasets\/\d+\/ingestions$/))
+        return { ok: true, json: async () => [] };
+      if (url === "/api/vector_stores") {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: "local_qdrant",
+              label: "Local Qdrant (docker compose)",
+              available: true,
+              reason: "",
+            },
+            {
+              id: "qdrant_cloud",
+              label: "Qdrant Cloud",
+              available: false,
+              reason: "set QDRANT_CLOUD_URL and QDRANT_CLOUD_API_KEY to enable",
+            },
+            {
+              id: "pinecone",
+              label: "Pinecone (serverless)",
+              available: false,
+              reason: "set PINECONE_API_KEY and PINECONE_ENVIRONMENT to enable",
+            },
+          ],
+        };
+      }
+      if (url === "/api/datasets/7/ingest") {
+        return {
+          ok: true,
+          json: async () => ({
+            chunks_ingested: 3,
+            collection: "dataset_7__abc",
+            parser: "docling",
+            chunker: 'structure:{"target_tokens":512}',
+            embedder: "bge:BAAI/bge-small-en-v1.5",
+            vector_store: "local_qdrant",
+            cached: false,
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    }) as unknown as typeof fetch;
+
+    render(<Chat />);
+    await screen.findByDisplayValue("ds-7");
+
+    // Wait for the vector_store dropdown to load (cloud rows carry their reason).
+    await screen.findByRole("option", {
+      name: /Qdrant Cloud.*QDRANT_CLOUD_URL/i,
+    });
+
+    const select = screen.getByLabelText(/^vector store$/i) as HTMLSelectElement;
+    // First available store is pre-selected (local_qdrant is always available).
+    expect(select.value).toBe("local_qdrant");
+    // Unavailable backend is disabled in the option list.
+    const pineconeOption = screen.getByRole("option", {
+      name: /Pinecone.*PINECONE_API_KEY/i,
+    }) as HTMLOptionElement;
+    expect(pineconeOption.disabled).toBe(true);
+
+    fireEvent.change(screen.getByLabelText(/pdf path/i), {
+      target: { value: "/tmp/x.pdf" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^ingest$/i }));
+
+    await waitFor(() => expect(calls.find((c) => c.url.endsWith("/ingest"))).toBeTruthy());
+    const ingestCall = calls.find((c) => c.url.endsWith("/ingest"))!;
+    const body = JSON.parse(ingestCall.init.body as string);
+    expect(body.vector_store).toBe("local_qdrant");
+  });
+
   it("shows a View Trace link with the response trace_id", async () => {
     mockFetch((url) => {
       if (url === "/api/datasets") {
@@ -400,6 +532,7 @@ describe("Chat page", () => {
       if (url === "/api/generators") return [];
       if (url === "/api/embedders") return [];
       if (url === "/api/chunkers") return [];
+      if (url === "/api/vector_stores") return [];
       if (url.match(/\/api\/datasets\/\d+\/ingestions$/)) return [];
       if (url === "/api/datasets/7/query") {
         return {
@@ -440,6 +573,7 @@ describe("Chat page", () => {
         url === "/api/generators" ||
         url === "/api/embedders" ||
         url === "/api/chunkers" ||
+        url === "/api/vector_stores" ||
         url.match(/\/api\/datasets\/\d+\/ingestions$/)
       ) {
         return { ok: true, json: async () => [] };

@@ -108,6 +108,18 @@ MIGRATIONS: list[tuple[str, str]] = [
         ALTER TABLE traces ADD COLUMN prices_as_of TEXT NOT NULL DEFAULT '';
         """,
     ),
+    (
+        "0008_ingestion_runs_add_vector_store",
+        # Slice 15: the vector store joins the (parser, chunker, embedder)
+        # tuple that uniquely keys an IngestionRun. Existing rows backfill
+        # to 'local_qdrant' — the only store available before this slice
+        # — so their content_hash stays meaningful (the hash function
+        # treats an absent vector_store_id field as 'local_qdrant').
+        """
+        ALTER TABLE ingestion_runs
+            ADD COLUMN vector_store_id TEXT NOT NULL DEFAULT 'local_qdrant';
+        """,
+    ),
 ]
 
 

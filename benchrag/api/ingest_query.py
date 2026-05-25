@@ -61,15 +61,16 @@ from benchrag.retrieval import (
 )
 from benchrag.retrieval.rerank import default_bge_reranker_factory
 from benchrag.settings import settings
-from benchrag.store import qdrant
 from benchrag.store.db import connect
 from benchrag.traces.service import save_trace
 from benchrag.traces.tracer import Tracer
+from benchrag.vectorstore import VectorStore, VectorStoreError, VectorStoreRegistry
 
 router = APIRouter(prefix="/datasets")
 
 
 DEFAULT_PARSER = "docling"
+DEFAULT_VECTOR_STORE = "local_qdrant"
 
 
 RetrieverName = Literal["dense", "bm25", "hybrid", "hybrid_rerank"]
@@ -114,6 +115,13 @@ class IngestRequest(BaseModel):
             "Falls back to local BGE small."
         ),
     )
+    vector_store: str | None = Field(
+        default=None,
+        description=(
+            "Vector store id ('local_qdrant', 'qdrant_cloud', 'pinecone'). "
+            "Falls back to local Qdrant."
+        ),
+    )
 
 
 class IngestResponse(BaseModel):
@@ -122,6 +130,7 @@ class IngestResponse(BaseModel):
     parser: str
     chunker: str
     embedder: str
+    vector_store: str
     # True when an existing IngestionRun with the same content_hash was
     # reused instead of re-ingesting.
     cached: bool
@@ -141,6 +150,10 @@ class QueryRequest(BaseModel):
     embedder: str | None = Field(
         default=None,
         description="Embedder id used at ingest time. Defaults to the dataset's latest run.",
+    )
+    vector_store: str | None = Field(
+        default=None,
+        description="Vector store id used at ingest time. Defaults to the dataset's latest run.",
     )
     generator: str | None = Field(
         default=None,
@@ -186,6 +199,22 @@ def _provider_registry() -> ProviderRegistry:
 
 
 @functools.lru_cache(maxsize=1)
+def _vector_store_registry() -> VectorStoreRegistry:
+    return VectorStoreRegistry()
+
+
+@functools.lru_cache(maxsize=4)
+def _vector_store_for_id(vector_store_id: str) -> VectorStore:
+    """Lazy-build and cache a VectorStore for a given id.
+
+    Cached per-process so cloud HTTP clients (Pinecone) aren't
+    reconstructed on every request. Cache eviction by LRU keeps memory
+    bounded — three known providers + headroom is enough today.
+    """
+    return _vector_store_registry().build(vector_store_id)
+
+
+@functools.lru_cache(maxsize=1)
 def _sparse_encoder() -> HashedBM25Encoder:
     return HashedBM25Encoder()
 
@@ -213,15 +242,20 @@ def _require_dataset(dataset_id: int):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-def _build_retriever(name: RetrieverName, collection: str, embedder: Embedder) -> Retriever:
+def _build_retriever(
+    name: RetrieverName,
+    collection: str,
+    embedder: Embedder,
+    store: VectorStore,
+) -> Retriever:
     """Construct a Retriever instance for ``name`` against ``collection``.
 
     The cross-encoder used by ``hybrid_rerank`` is *not* loaded here; the
     factory is passed in and only invoked on the first ``retrieve`` call.
     """
     encoder = _sparse_encoder()
-    dense = DenseRetriever(embedder=embedder, store=qdrant, collection=collection)
-    bm25 = BM25Retriever(encoder=encoder, store=qdrant, collection=collection)
+    dense = DenseRetriever(embedder=embedder, store=store, collection=collection)
+    bm25 = BM25Retriever(encoder=encoder, store=store, collection=collection)
     if name == "dense":
         return dense
     if name == "bm25":
@@ -238,22 +272,23 @@ def _build_retriever(name: RetrieverName, collection: str, embedder: Embedder) -
     raise HTTPException(status_code=400, detail=f"unknown retriever: {name}")
 
 
-def _resolve_ingest_config(req: IngestRequest) -> tuple[str, str, str]:
-    """Resolve ``(parser, chunker_id, embedder_id)`` for an ingest request.
+def _resolve_ingest_config(req: IngestRequest) -> tuple[str, str, str, str]:
+    """Resolve ``(parser, chunker_id, embedder_id, vector_store_id)`` for an ingest.
 
     Unset fields fall back to local defaults so a bare
     ``{path: "/x.pdf"}`` body keeps working — the dropdowns in the React
-    UI always send the full triple.
+    UI always send the full set.
     """
     parser = req.parser or DEFAULT_PARSER
     chunker_id = req.chunker or _default_chunker_id()
     embedder_id = req.embedder or _default_embedder_id()
-    return parser, chunker_id, embedder_id
+    vector_store_id = req.vector_store or DEFAULT_VECTOR_STORE
+    return parser, chunker_id, embedder_id, vector_store_id
 
 
 def _resolve_query_config(
     dataset_id: int, req: QueryRequest
-) -> tuple[str, str, str]:
+) -> tuple[str, str, str, str]:
     """Resolve which IngestionRun the query should target.
 
     Priority: explicit request fields > the dataset's most recent done
@@ -270,22 +305,27 @@ def _resolve_query_config(
     embedder_id = req.embedder or (
         latest_done.embedder_id if latest_done else _default_embedder_id()
     )
-    return parser, chunker_id, embedder_id
+    vector_store_id = req.vector_store or (
+        latest_done.vector_store_id if latest_done else DEFAULT_VECTOR_STORE
+    )
+    return parser, chunker_id, embedder_id, vector_store_id
 
 
 @router.post("/{dataset_id}/ingest", response_model=IngestResponse)
 def ingest(dataset_id: int, req: IngestRequest) -> IngestResponse:
     _require_dataset(dataset_id)
-    parser, chunker_id, embedder_id = _resolve_ingest_config(req)
+    parser, chunker_id, embedder_id, vector_store_id = _resolve_ingest_config(req)
 
-    # Cache hit? Same (parser, chunker, embedder) tuple already done -> reuse
-    # the existing collection and skip the parse + chunk + embed work.
+    # Cache hit? Same (parser, chunker, embedder, vector_store) tuple
+    # already done -> reuse the existing collection and skip the parse +
+    # chunk + embed work.
     cached = find_done_run(
         connect(),
         dataset_id=dataset_id,
         parser=parser,
         chunker_id=chunker_id,
         embedder_id=embedder_id,
+        vector_store_id=vector_store_id,
     )
     if cached is not None:
         return IngestResponse(
@@ -294,6 +334,7 @@ def ingest(dataset_id: int, req: IngestRequest) -> IngestResponse:
             parser=parser,
             chunker=chunker_id,
             embedder=embedder_id,
+            vector_store=vector_store_id,
             cached=True,
         )
 
@@ -309,11 +350,17 @@ def ingest(dataset_id: int, req: IngestRequest) -> IngestResponse:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    try:
+        store = _vector_store_for_id(vector_store_id)
+    except VectorStoreError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     collection = collection_name_for_config(
         dataset_id=dataset_id,
         parser=parser,
         chunker_id=chunker_id,
         embedder_id=embedder_id,
+        vector_store_id=vector_store_id,
     )
 
     run = start_ingestion_run(
@@ -322,6 +369,7 @@ def ingest(dataset_id: int, req: IngestRequest) -> IngestResponse:
         parser=parser,
         chunker_id=chunker_id,
         embedder_id=embedder_id,
+        vector_store_id=vector_store_id,
     )
 
     timings: dict[str, float] = {}
@@ -343,14 +391,19 @@ def ingest(dataset_id: int, req: IngestRequest) -> IngestResponse:
                 status_code=422, detail="no extractable text in document"
             )
 
-        qdrant.ensure_collection(collection, embedder.dimension)
+        store.ensure_collection(collection, embedder.dimension)
 
         t0 = time.perf_counter()
         dense_vectors = embedder.embed([c.text for c in chunks])
         timings["embed"] = (time.perf_counter() - t0) * 1000
 
         sparse_vectors = [_sparse_encoder().encode_doc(c.text) for c in chunks]
-        qdrant.upsert_chunks(collection, chunks, dense_vectors, sparse_vectors)
+        store.upsert(
+            collection,
+            chunks=chunks,
+            dense_vectors=dense_vectors,
+            sparse_vectors=sparse_vectors,
+        )
     except HTTPException:
         # Leave the IngestionRun in 'running'; a retry will create a new row
         # but find_done_run won't pick this one up. Cleanup is out of scope
@@ -367,6 +420,7 @@ def ingest(dataset_id: int, req: IngestRequest) -> IngestResponse:
         parser=parser,
         chunker=chunker_id,
         embedder=embedder_id,
+        vector_store=vector_store_id,
         cached=False,
     )
 
@@ -374,12 +428,15 @@ def ingest(dataset_id: int, req: IngestRequest) -> IngestResponse:
 @router.post("/{dataset_id}/query", response_model=QueryResponse)
 def query(dataset_id: int, req: QueryRequest) -> QueryResponse:
     _require_dataset(dataset_id)
-    parser, chunker_id, embedder_id = _resolve_query_config(dataset_id, req)
+    parser, chunker_id, embedder_id, vector_store_id = _resolve_query_config(
+        dataset_id, req
+    )
     collection = collection_name_for_config(
         dataset_id=dataset_id,
         parser=parser,
         chunker_id=chunker_id,
         embedder_id=embedder_id,
+        vector_store_id=vector_store_id,
     )
 
     try:
@@ -387,8 +444,13 @@ def query(dataset_id: int, req: QueryRequest) -> QueryResponse:
     except (ValueError, EmbeddingError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    try:
+        store = _vector_store_for_id(vector_store_id)
+    except VectorStoreError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     tracer = Tracer()
-    retriever = _build_retriever(req.retriever, collection, embedder)
+    retriever = _build_retriever(req.retriever, collection, embedder, store)
 
     result: RetrievalResult = retriever.retrieve(
         req.question, k=settings.retrieval_top_k
@@ -566,14 +628,15 @@ class IngestionRunOut(BaseModel):
     """A single content-addressed ingestion run.
 
     The UI uses this to render a "Cached" badge on the ingest form when
-    the user re-selects a (parser, chunker, embedder) combination that
-    has already been ingested for this dataset.
+    the user re-selects a (parser, chunker, embedder, vector_store)
+    combination that has already been ingested for this dataset.
     """
 
     id: int
     parser: str
     chunker: str
     embedder: str
+    vector_store: str
     content_hash: str
     collection: str
     status: str
@@ -592,6 +655,7 @@ def list_ingestions(dataset_id: int) -> list[IngestionRunOut]:
             parser=r.parser,
             chunker=r.chunker_id,
             embedder=r.embedder_id,
+            vector_store=r.vector_store_id,
             content_hash=r.content_hash,
             collection=r.collection_name,
             status=r.status,

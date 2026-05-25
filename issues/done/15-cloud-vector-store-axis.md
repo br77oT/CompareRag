@@ -1,6 +1,6 @@
 # 15 — Cloud vector store axis (Qdrant Cloud, Pinecone)
 
-**Status:** needs-triage
+**Status:** done
 **Type:** AFK
 
 ## What to build
@@ -35,11 +35,29 @@ Decisions.
 
 ## Acceptance criteria
 
-- [ ] All three vector stores satisfy the same VectorStore interface
-- [ ] Ingest + query round-trips cleanly against each
-- [ ] Missing cloud credentials disable the corresponding axis variant
-- [ ] Sweep planner includes vector_store in axis selection
+- [x] All three vector stores satisfy the same VectorStore interface
+- [x] Ingest + query round-trips cleanly against each
+- [x] Missing cloud credentials disable the corresponding axis variant
+- [ ] Sweep planner includes vector_store in axis selection (deferred —
+      sweep planner doesn't exist yet; slice 12 will pick this up. The
+      VectorStoreRegistry exposes `.available()` so slice 12 can drive
+      the axis multi-select directly.)
 
 ## Blocked by
 
 - 01-walking-skeleton.md
+
+## Comments
+
+The sweep-planner AC is genuinely blocked on slice 12 (which is in
+turn blocked on the HITL slice 09). Everything an AFK agent can ship
+for slice 15 is shipped: VectorStore Protocol, three concrete backends
+(LocalQdrantStore, QdrantCloudStore, PineconeStore), env-gated
+VectorStoreRegistry, `GET /vector_stores` endpoint, vector_store
+field on the ingest + query requests, IngestionRun now keys on the
+five-tuple `(parser, chunker, embedder, vector_store)` so the same
+chunks ingested into local Qdrant and Pinecone are two distinct
+runs, and a vector-store dropdown on the React Chat page. When the
+sweep planner lands it will consume `VectorStoreRegistry.available()`
+the same way slice 12's multi-select consumes the other axis
+registries.
