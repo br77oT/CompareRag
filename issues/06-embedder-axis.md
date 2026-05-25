@@ -1,6 +1,6 @@
 # 06 — Embedder axis: local BGE + OpenAI + Cohere
 
-**Status:** needs-triage
+**Status:** in-progress
 **Type:** AFK
 
 ## What to build
