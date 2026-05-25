@@ -1,6 +1,6 @@
 # 05 — Generator axis: Ollama + OpenAI + Anthropic
 
-**Status:** needs-triage
+**Status:** in-progress
 **Type:** AFK
 
 ## What to build
