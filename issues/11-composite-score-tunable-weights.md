@@ -1,6 +1,6 @@
 # 11 — Composite SCORE with tunable weights
 
-**Status:** needs-triage
+**Status:** in-progress
 **Type:** AFK
 
 ## What to build
