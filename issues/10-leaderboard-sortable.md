@@ -1,6 +1,6 @@
 # 10 — Leaderboard with sortable columns
 
-**Status:** needs-triage
+**Status:** in-progress
 **Type:** AFK
 
 ## What to build
