@@ -62,7 +62,7 @@ def _sections_from_docling(doc) -> list[Section]:
             continue
         label = getattr(item, "label", "") or ""
         page = _page_of(item)
-        bbox = _bbox_of(item)
+        bbox = _bbox_of(item, _page_height(doc, page))
 
         if label.startswith("section_header") or label == "title":
             flush()
@@ -81,14 +81,14 @@ def _sections_from_docling(doc) -> list[Section]:
     return sections
 
 
-def _bbox_of(item) -> list[float] | None:
+def _bbox_of(item, page_height: float | None) -> list[float] | None:
     """Extract a top-left-origin ``[x0, y0, x1, y1]`` from a Docling item.
 
     Docling's ``prov[0].bbox`` is a ``BoundingBox`` with ``l``, ``t``,
-    ``r``, ``b`` and a ``coord_origin``; default is TOPLEFT but PDF
-    elements sometimes carry BOTTOMLEFT and need conversion. We pass
-    through the page size when one is exposed so the conversion is
-    correct; otherwise we trust the stored ``l/t/r/b`` as-is.
+    ``r``, ``b`` and a ``coord_origin``. PDF native is BOTTOMLEFT, so
+    we convert via ``to_top_left_origin`` using the caller-supplied
+    page height (Docling exposes it on ``doc.pages[page_no].size.height``,
+    not on the ``prov`` entry itself).
     """
     prov = getattr(item, "prov", None)
     if not prov:
@@ -98,12 +98,9 @@ def _bbox_of(item) -> list[float] | None:
         bbox = getattr(first, "bbox", None)
         if bbox is None:
             return None
-        # Normalise to top-left origin when the API is available.
         to_top_left = getattr(bbox, "to_top_left_origin", None)
-        if callable(to_top_left):
-            page_height = getattr(first, "page_height", None)
-            if page_height is not None:
-                bbox = to_top_left(page_height=page_height)
+        if callable(to_top_left) and page_height is not None:
+            bbox = to_top_left(page_height=page_height)
         x0 = float(getattr(bbox, "l"))
         y0 = float(getattr(bbox, "t"))
         x1 = float(getattr(bbox, "r"))
@@ -112,6 +109,29 @@ def _bbox_of(item) -> list[float] | None:
             return None
         return [x0, y0, x1, y1]
     except (AttributeError, IndexError, TypeError, ValueError):
+        return None
+
+
+def _page_height(doc, page_no: int | None) -> float | None:
+    """Look up ``doc.pages[page_no].size.height`` defensively."""
+    if page_no is None:
+        return None
+    pages = getattr(doc, "pages", None)
+    if not pages:
+        return None
+    try:
+        page = pages[page_no] if not hasattr(pages, "get") else pages.get(page_no)
+    except (KeyError, TypeError):
+        return None
+    if page is None:
+        return None
+    size = getattr(page, "size", None)
+    if size is None:
+        return None
+    height = getattr(size, "height", None)
+    try:
+        return float(height) if height is not None else None
+    except (TypeError, ValueError):
         return None
 
 
