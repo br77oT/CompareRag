@@ -1,6 +1,6 @@
 # 12 — Sweep planner + pre-run estimate
 
-**Status:** needs-triage
+**Status:** in-progress
 **Type:** AFK
 
 ## What to build
