@@ -62,6 +62,8 @@ class HybridRerankRetriever:
                 score=float(s),
                 heading_path=h.heading_path,
                 page=h.page,
+                doc_id=h.doc_id,
+                bbox=h.bbox,
             )
             for h, s in top
         ]

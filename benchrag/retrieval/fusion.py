@@ -34,6 +34,8 @@ def reciprocal_rank_fuse(
                     "text": hit.get("text", ""),
                     "heading_path": hit.get("heading_path") or [],
                     "page": hit.get("page"),
+                    "doc_id": hit.get("doc_id"),
+                    "bbox": hit.get("bbox"),
                     "score": 0.0,
                 }
                 insertion_order[cid] = order_counter
