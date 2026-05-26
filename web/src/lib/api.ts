@@ -206,6 +206,54 @@ export type ClaimVerdict = {
   rationale: string;
 };
 
+// Slice 17: golden-data editor types. Mirror the on-disk JSON shape
+// produced by ``benchrag/{evals,connections,claims}/golden.py``.
+export type GoldenQADifficulty = "easy" | "medium" | "hard";
+export type GoldenQASource = "synthetic" | "curated";
+
+export type GoldenQA = {
+  id: string;
+  question: string;
+  answer_texts: string[];
+  answer_chunk_ids: string[];
+  difficulty: GoldenQADifficulty;
+  tags: string[];
+  source: GoldenQASource;
+  notes: string | null;
+};
+
+export type GoldenLink = {
+  claim_summary: string;
+  expected_chunk_ids: string[];
+};
+
+export type GoldenConnection = {
+  id: string;
+  idea_a: string;
+  idea_b: string;
+  expected_links: GoldenLink[];
+  notes: string | null;
+};
+
+export type GoldenStance =
+  | "supported"
+  | "refuted"
+  | "mixed"
+  | "no_evidence";
+
+export type GoldenEvidence = {
+  chunk_id: string;
+  label: ClaimEvidenceLabel;
+};
+
+export type GoldenClaim = {
+  id: string;
+  claim: string;
+  expected_stance: GoldenStance;
+  expected_evidence: GoldenEvidence[];
+  notes: string | null;
+};
+
 // Slice 12: a sweep is a cross-product of axes against a dataset.
 // The planner runs without persisting and returns this Plan shape;
 // confirming persists a Sweep + its QueryCells in ``queued`` state.
@@ -512,6 +560,42 @@ export const api = {
   // Vite proxies /api -> the API server so EventSource follows the
   // same origin as the rest of the app.
   sweepEventsUrl: (sweepId: number) => `/api/sweeps/${sweepId}/events`,
+  // Slice 17: goldens CRUD + synthesize. PUT replaces the full list on
+  // disk; the operator's React editor sends the edited array back as a
+  // whole. Synthesize appends new entries and returns just the newly
+  // generated rows.
+  listQaGoldens: (datasetId: number) =>
+    request<GoldenQA[]>(`/datasets/${datasetId}/goldens/qa`),
+  putQaGoldens: (datasetId: number, entries: GoldenQA[]) =>
+    request<GoldenQA[]>(`/datasets/${datasetId}/goldens/qa`, {
+      method: "PUT",
+      jsonBody: entries,
+    }),
+  synthesizeQaGoldens: (
+    datasetId: number,
+    n: number,
+    opts: { seed?: number } = {},
+  ) =>
+    request<GoldenQA[]>(`/datasets/${datasetId}/goldens/qa/synthesize`, {
+      method: "POST",
+      jsonBody: { n, ...opts },
+    }),
+  listConnectionGoldens: (datasetId: number) =>
+    request<GoldenConnection[]>(
+      `/datasets/${datasetId}/goldens/connections`,
+    ),
+  putConnectionGoldens: (datasetId: number, entries: GoldenConnection[]) =>
+    request<GoldenConnection[]>(
+      `/datasets/${datasetId}/goldens/connections`,
+      { method: "PUT", jsonBody: entries },
+    ),
+  listClaimGoldens: (datasetId: number) =>
+    request<GoldenClaim[]>(`/datasets/${datasetId}/goldens/claims`),
+  putClaimGoldens: (datasetId: number, entries: GoldenClaim[]) =>
+    request<GoldenClaim[]>(`/datasets/${datasetId}/goldens/claims`, {
+      method: "PUT",
+      jsonBody: entries,
+    }),
   getTrace: (id: number) => request<Trace>(`/traces/${id}`),
   listGenerators: () => request<GeneratorEntry[]>("/generators"),
   listEmbedders: () => request<EmbedderEntry[]>("/embedders"),

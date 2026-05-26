@@ -1,6 +1,6 @@
 # 17 — Datasets UI: view and edit golden data
 
-**Status:** in-progress
+**Status:** done
 **Type:** AFK
 
 ## What to build
@@ -26,11 +26,11 @@ Decisions.
 
 ## Acceptance criteria
 
-- [ ] Operator can view all golden entries per dataset across the three
+- [x] Operator can view all golden entries per dataset across the three
       dimensions
-- [ ] Operator can add, edit, and delete entries in each dimension
-- [ ] Synthetic QA generation is triggerable from the UI (with `n` parameter)
-- [ ] Edits round-trip to the on-disk JSON files
+- [x] Operator can add, edit, and delete entries in each dimension
+- [x] Synthetic QA generation is triggerable from the UI (with `n` parameter)
+- [x] Edits round-trip to the on-disk JSON files
 
 ## Blocked by
 
