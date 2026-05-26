@@ -168,6 +168,62 @@ export type EvalResult = {
   created_at: number;
 };
 
+// Slice 12: a sweep is a cross-product of axes against a dataset.
+// The planner runs without persisting and returns this Plan shape;
+// confirming persists a Sweep + its QueryCells in ``queued`` state.
+export type SweepAxes = {
+  parsers: string[];
+  chunkers: string[];
+  embedders: string[];
+  vector_stores: string[];
+  retrievers: string[];
+  generators: string[];
+};
+
+export type IngestionConfigOut = {
+  parser: string;
+  chunker: string;
+  embedder: string;
+  vector_store: string;
+  content_hash: string;
+  cached: boolean;
+};
+
+export type CellEstimate = {
+  parser: string;
+  chunker: string;
+  embedder: string;
+  vector_store: string;
+  retriever: string;
+  generator: string;
+  content_hash: string;
+  estimate_runtime_ms: number;
+  estimate_cost_usd: number;
+};
+
+export type SweepPlan = {
+  total_cells: number;
+  unique_ingestions_count: number;
+  cached_ingestions_count: number;
+  new_ingestions_count: number;
+  estimate_runtime_ms: number;
+  estimate_cost_usd: number;
+  cells: CellEstimate[];
+  unique_ingestions: IngestionConfigOut[];
+  axis_breakdown: Record<string, Record<string, number>>;
+  axes: SweepAxes;
+};
+
+export type SweepRow = {
+  id: number;
+  dataset_id: number;
+  status: string;
+  estimate_runtime_ms: number;
+  estimate_cost_usd: number;
+  axes: SweepAxes;
+  created_at: number;
+};
+
 async function request<T>(
   path: string,
   init: RequestInit & { jsonBody?: unknown } = {},
@@ -271,6 +327,19 @@ export const api = {
     }),
   listResults: (datasetId: number) =>
     request<EvalResult[]>(`/datasets/${datasetId}/results`),
+  // Slice 12: sweep planner + confirm-and-run.
+  planSweep: (datasetId: number, axes: SweepAxes) =>
+    request<SweepPlan>(`/datasets/${datasetId}/sweeps/plan`, {
+      method: "POST",
+      jsonBody: { axes },
+    }),
+  createSweep: (datasetId: number, axes: SweepAxes) =>
+    request<SweepRow>(`/datasets/${datasetId}/sweeps`, {
+      method: "POST",
+      jsonBody: { axes },
+    }),
+  listSweeps: (datasetId: number) =>
+    request<SweepRow[]>(`/datasets/${datasetId}/sweeps`),
   getTrace: (id: number) => request<Trace>(`/traces/${id}`),
   listGenerators: () => request<GeneratorEntry[]>("/generators"),
   listEmbedders: () => request<EmbedderEntry[]>("/embedders"),

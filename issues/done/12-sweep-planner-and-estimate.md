@@ -1,6 +1,6 @@
 # 12 — Sweep planner + pre-run estimate
 
-**Status:** in-progress
+**Status:** done
 **Type:** AFK
 
 ## What to build
@@ -35,11 +35,11 @@ Decisions.
 
 ## Acceptance criteria
 
-- [ ] Planner deduplicates ingestion configs correctly (unit-tested)
-- [ ] Estimate breakdown shows: unique ingestions, total cells, cached cells,
+- [x] Planner deduplicates ingestion configs correctly (unit-tested)
+- [x] Estimate breakdown shows: unique ingestions, total cells, cached cells,
       runtime estimate, cost estimate
-- [ ] New Sweep page renders the estimate before confirmation
-- [ ] Confirming creates a Sweep with all QueryCells in `queued` state
+- [x] New Sweep page renders the estimate before confirmation
+- [x] Confirming creates a Sweep with all QueryCells in `queued` state
 
 ## Blocked by
 

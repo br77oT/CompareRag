@@ -182,6 +182,51 @@ MIGRATIONS: list[tuple[str, str]] = [
         ALTER TABLE eval_results ADD COLUMN sample_trace_id INTEGER REFERENCES traces(id) ON DELETE SET NULL;
         """,
     ),
+    (
+        "0012_sweeps",
+        # Slice 12: the planner produces a Sweep + its QueryCells in
+        # ``queued`` state; slice 13 will mutate the cells through the
+        # state machine. ``axes`` is the JSON cross-product spec the
+        # operator confirmed; ``estimate_runtime_ms`` /
+        # ``estimate_cost_usd`` are persisted so the Sweep Run page
+        # can render the original estimate alongside the live numbers.
+        """
+        CREATE TABLE IF NOT EXISTS sweeps (
+            id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+            dataset_id            INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+            axes                  TEXT NOT NULL,
+            status                TEXT NOT NULL,
+            estimate_runtime_ms   REAL NOT NULL DEFAULT 0,
+            estimate_cost_usd     REAL NOT NULL DEFAULT 0,
+            created_at            REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_sweeps_dataset_id ON sweeps(dataset_id);
+        """,
+    ),
+    (
+        "0013_query_cells",
+        # One row per (parser, chunker, embedder, vector_store, retriever,
+        # generator) cell within a sweep. ``status`` transitions through
+        # ``queued → running → done | failed | cancelled`` (slice 13).
+        # ``content_hash`` mirrors the IngestionRun key so the executor
+        # can dedupe ingestion work across cells without re-hashing.
+        """
+        CREATE TABLE IF NOT EXISTS query_cells (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            sweep_id        INTEGER NOT NULL REFERENCES sweeps(id) ON DELETE CASCADE,
+            parser          TEXT NOT NULL,
+            chunker         TEXT NOT NULL,
+            embedder        TEXT NOT NULL,
+            vector_store    TEXT NOT NULL,
+            retriever       TEXT NOT NULL,
+            generator       TEXT NOT NULL,
+            content_hash    TEXT NOT NULL,
+            status          TEXT NOT NULL,
+            created_at      REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_query_cells_sweep_id ON query_cells(sweep_id);
+        """,
+    ),
 ]
 
 

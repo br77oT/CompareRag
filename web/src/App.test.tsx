@@ -61,6 +61,24 @@ describe("App rail + global dataset selection", () => {
     expect(rail().getByRole("button", { name: /^trace$/i })).toBeDisabled();
   });
 
+  it("navigates to Sweep when the rail item is clicked", async () => {
+    window.localStorage.setItem("benchrag.dataset.selected", "7");
+    mockFetch((url) => {
+      if (url === "/api/datasets") return [dataset];
+      if (url.match(/\/api\/datasets\/\d+\/ingestions$/)) return [doneRun];
+      // Sweep page boot fetches axis option endpoints.
+      return [];
+    });
+    render(<App />);
+    const item = await waitFor(() => {
+      const btn = rail().getByRole("button", { name: /^sweep$/i });
+      expect(btn).not.toBeDisabled();
+      return btn;
+    });
+    fireEvent.click(item);
+    await screen.findByRole("heading", { level: 1, name: /^sweep$/i });
+  });
+
   it("navigates to Leaderboard when the rail item is clicked", async () => {
     window.localStorage.setItem("benchrag.dataset.selected", "7");
     mockFetch((url) => {
