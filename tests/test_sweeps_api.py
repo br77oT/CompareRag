@@ -147,3 +147,86 @@ def test_get_sweep_unknown_id_404(db):
     client = TestClient(create_app())
     r = client.get("/sweeps/9999")
     assert r.status_code == 404
+
+
+# Slice 13: /run, /cancel, /events smoke ----------------------------------
+
+
+def _stub_cell_runner_module(monkeypatch):
+    """Replace the executor's real cell runner with a fast in-memory one
+    so the API smoke tests don't try to ingest, retrieve, or generate.
+    """
+    from benchrag.api import sweeps as sweeps_api
+    from benchrag.sweep.executor import CellResult
+
+    def fake_runner(cell, *, emit_stage):
+        emit_stage("retrieve", 1.0)
+        return CellResult(
+            qa_score=0.5,
+            connection_score=None,
+            claim_score=None,
+            total_latency_ms=2.0,
+            cost_usd=0.0,
+            stage_timings_ms={"retrieve": 1.0},
+        )
+
+    monkeypatch.setattr(sweeps_api, "_build_cell_runner", lambda dataset_id: fake_runner)
+
+
+def test_run_sweep_drives_cells_to_done(db, monkeypatch):
+    _stub_cell_runner_module(monkeypatch)
+    ds_id = _make_dataset(db)
+    client = TestClient(create_app())
+
+    sweep = client.post(f"/datasets/{ds_id}/sweeps", json={"axes": _axes()}).json()
+
+    r = client.post(f"/sweeps/{sweep['id']}/run")
+    assert r.status_code == 200, r.text
+
+    cells = client.get(f"/sweeps/{sweep['id']}/cells").json()
+    assert {c["status"] for c in cells} == {"done"}
+    refreshed = client.get(f"/sweeps/{sweep['id']}").json()
+    assert refreshed["status"] == "done"
+
+
+def test_run_sweep_404(db):
+    client = TestClient(create_app())
+    r = client.post("/sweeps/9999/run")
+    assert r.status_code == 404
+
+
+def test_cancel_sweep_sets_status(db):
+    ds_id = _make_dataset(db)
+    client = TestClient(create_app())
+
+    sweep = client.post(f"/datasets/{ds_id}/sweeps", json={"axes": _axes()}).json()
+    r = client.post(f"/sweeps/{sweep['id']}/cancel")
+    assert r.status_code == 200, r.text
+
+    refreshed = client.get(f"/sweeps/{sweep['id']}").json()
+    assert refreshed["status"] == "cancelling"
+
+
+def test_events_stream_emits_lifecycle_events(db, monkeypatch):
+    """Smoke-test the SSE endpoint by running the sweep first (events go
+    into the bus' replay buffer) and then connecting — the stream should
+    immediately yield the buffered events.
+    """
+    _stub_cell_runner_module(monkeypatch)
+    ds_id = _make_dataset(db)
+    client = TestClient(create_app())
+
+    sweep = client.post(f"/datasets/{ds_id}/sweeps", json={"axes": _axes()}).json()
+    client.post(f"/sweeps/{sweep['id']}/run")
+
+    with client.stream("GET", f"/sweeps/{sweep['id']}/events") as resp:
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("text/event-stream")
+        chunks: list[str] = []
+        for chunk in resp.iter_text():
+            chunks.append(chunk)
+            if "sweep_done" in chunk:
+                break
+        body = "".join(chunks)
+        assert "cell_started" in body
+        assert "sweep_done" in body

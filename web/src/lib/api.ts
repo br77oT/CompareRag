@@ -222,7 +222,86 @@ export type SweepRow = {
   estimate_cost_usd: number;
   axes: SweepAxes;
   created_at: number;
+  started_at: number | null;
+  completed_at: number | null;
 };
+
+// Slice 13: per-cell row inside one sweep. ``status`` advances through
+// queued → running → done | failed | cancelled. ``result_summary`` is
+// populated when status=='done' (qa_score / total_latency_ms / cost).
+export type QueryCellResultSummary = {
+  qa_score: number;
+  connection_score: number | null;
+  claim_score: number | null;
+  total_latency_ms: number;
+  cost_usd: number;
+};
+
+export type QueryCell = {
+  id: number;
+  sweep_id: number;
+  parser: string;
+  chunker: string;
+  embedder: string;
+  vector_store: string;
+  retriever: string;
+  generator: string;
+  content_hash: string;
+  status: string;
+  created_at: number;
+  started_at: number | null;
+  completed_at: number | null;
+  error_class: string | null;
+  error_message: string | null;
+  result_summary: QueryCellResultSummary | null;
+};
+
+// SSE event payloads emitted by GET /sweeps/:id/events.
+export type SweepEvent =
+  | {
+      type: "cell_started";
+      cell_id: number;
+      approach: {
+        parser: string;
+        chunker: string;
+        embedder: string;
+        vector_store: string;
+        retriever: string;
+        generator: string;
+      };
+      started_at: number;
+    }
+  | {
+      type: "stage_completed";
+      cell_id: number;
+      stage_name: string;
+      duration_ms: number;
+      completed_at: number;
+    }
+  | {
+      type: "cell_done";
+      cell_id: number;
+      result_summary: QueryCellResultSummary;
+      completed_at: number;
+    }
+  | {
+      type: "cell_failed";
+      cell_id: number;
+      error_class: string;
+      error_message: string;
+      completed_at: number;
+    }
+  | {
+      type: "sweep_done";
+      sweep_id: number;
+      total_cells: number;
+      succeeded: number;
+      failed: number;
+      cancelled: number;
+      total_runtime_ms: number;
+      total_cost_usd: number;
+      completed_at?: number;
+    };
 
 async function request<T>(
   path: string,
@@ -340,6 +419,25 @@ export const api = {
     }),
   listSweeps: (datasetId: number) =>
     request<SweepRow[]>(`/datasets/${datasetId}/sweeps`),
+  getSweep: (sweepId: number) => request<SweepRow>(`/sweeps/${sweepId}`),
+  listSweepCells: (sweepId: number) =>
+    request<QueryCell[]>(`/sweeps/${sweepId}/cells`),
+  // Slice 13: kick off execution. Returns the sweep's final status (the
+  // server runs cells synchronously inside the request; the SSE
+  // endpoint then replays the buffered events for the UI's timeline).
+  runSweep: (sweepId: number) =>
+    request<{ sweep_id: number; status: string }>(`/sweeps/${sweepId}/run`, {
+      method: "POST",
+    }),
+  cancelSweep: (sweepId: number) =>
+    request<{ sweep_id: number; status: string }>(
+      `/sweeps/${sweepId}/cancel`,
+      { method: "POST" },
+    ),
+  // SSE: returns the URL the page passes to `new EventSource(...)`.
+  // Vite proxies /api -> the API server so EventSource follows the
+  // same origin as the rest of the app.
+  sweepEventsUrl: (sweepId: number) => `/api/sweeps/${sweepId}/events`,
   getTrace: (id: number) => request<Trace>(`/traces/${id}`),
   listGenerators: () => request<GeneratorEntry[]>("/generators"),
   listEmbedders: () => request<EmbedderEntry[]>("/embedders"),

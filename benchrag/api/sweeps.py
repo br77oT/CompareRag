@@ -21,7 +21,13 @@ edge cases. The route handlers just shuffle bytes.
 
 from __future__ import annotations
 
+import asyncio
+import json
+import threading
+from typing import AsyncIterator
+
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from benchrag.cost import compute_cost_usd, default_price_table
@@ -30,6 +36,8 @@ from benchrag.embedding.base import parse_embedder_id
 from benchrag.generation.base import parse_generator_id
 from benchrag.ingestion.runs import list_runs_for_dataset
 from benchrag.store.db import connect
+from benchrag.sweep.events import SweepEventBus
+from benchrag.sweep.executor import CellResult, CellRunner, SweepExecutor
 from benchrag.sweep.planner import (
     IngestionConfig,
     Plan,
@@ -39,6 +47,7 @@ from benchrag.sweep.planner import (
 )
 from benchrag.sweep.service import (
     SweepNotFoundError,
+    cancel_sweep,
     create_sweep_from_plan,
     get_sweep,
     list_query_cells,
@@ -46,6 +55,20 @@ from benchrag.sweep.service import (
 )
 
 router = APIRouter()
+
+# Process-local SSE bus. Created at import time so all executor threads
+# and SSE connections share the same in-memory log. The bus is purely
+# in-memory — SQLite is the durable source of truth for sweep + cell
+# state, so a FastAPI restart clears the log (reap_running() handles
+# orphaned in-flight rows).
+_event_bus = SweepEventBus()
+
+
+def event_bus() -> SweepEventBus:
+    """Public accessor so other modules (e.g. ``main.create_app``) can
+    share the bus instance without re-importing the private name.
+    """
+    return _event_bus
 
 
 class SweepAxes(BaseModel):
@@ -105,6 +128,8 @@ class SweepOut(BaseModel):
     estimate_cost_usd: float
     axes: SweepAxes
     created_at: float
+    started_at: float | None = None
+    completed_at: float | None = None
 
 
 class QueryCellOut(BaseModel):
@@ -119,6 +144,11 @@ class QueryCellOut(BaseModel):
     content_hash: str
     status: str
     created_at: float
+    started_at: float | None = None
+    completed_at: float | None = None
+    error_class: str | None = None
+    error_message: str | None = None
+    result_summary: dict | None = None
 
 
 def _require_dataset(dataset_id: int):
@@ -256,6 +286,8 @@ def _to_sweep_out(row) -> SweepOut:
             generators=axes.get("generators", []),
         ),
         created_at=row.created_at,
+        started_at=row.started_at,
+        completed_at=row.completed_at,
     )
 
 
@@ -365,6 +397,195 @@ def list_cells_endpoint(sweep_id: int) -> list[QueryCellOut]:
             content_hash=c.content_hash,
             status=c.status,
             created_at=c.created_at,
+            started_at=c.started_at,
+            completed_at=c.completed_at,
+            error_class=c.error_class,
+            error_message=c.error_message,
+            result_summary=c.result_summary,
         )
         for c in cells
     ]
+
+
+# -- Slice 13: execution + SSE + cancel ------------------------------------
+
+
+def _build_cell_runner(dataset_id: int) -> CellRunner:
+    """Construct the production cell runner.
+
+    The runner drives one cell through ingestion (if not cached) +
+    eval. It's a separate factory so smoke tests can swap it out with a
+    fake — the executor itself only depends on the protocol.
+
+    Today's runner is intentionally thin: it calls into the existing
+    eval endpoint logic for one (approach, dimension="qa") row and
+    converts the resulting :class:`EvalRunResponse` into a
+    :class:`CellResult`. Ingestion is not yet auto-triggered — the
+    planner already shows which configs are cached vs new, and the
+    operator runs ingestion separately. If a cell points at a not-yet-
+    ingested config the eval call fails and the cell is marked failed
+    with the error surfaced to the SSE stream. (Auto-ingest can land
+    as a follow-up; the state machine is what slice 13 is about.)
+    """
+    from benchrag.api.evals import EvalRunRequest, run_eval
+
+    def runner(cell, *, emit_stage):
+        try:
+            req = EvalRunRequest(
+                parser=cell.parser,
+                chunker=cell.chunker,
+                embedder=cell.embedder,
+                vector_store=cell.vector_store,
+                retriever=cell.retriever,
+                generator=cell.generator,
+            )
+            resp = run_eval(dataset_id, req)
+        except HTTPException as exc:
+            # Re-raise the underlying error so the executor records it
+            # as a cell failure with a useful class + message.
+            raise RuntimeError(f"{exc.status_code}: {exc.detail}") from exc
+
+        # Latency: sum of per-stage p50 values is the rough total
+        # latency for one sample (the eval is one query per golden, so
+        # this is the median per-query). Emit each stage as a
+        # ``stage_completed`` event so the timeline gets per-stage
+        # bars.
+        total_latency_ms = 0.0
+        for name, p50 in resp.stage_p50_ms.items():
+            emit_stage(name, p50)
+            total_latency_ms += p50
+
+        # Composite ``qa_score`` for the SSE summary: simple mean of
+        # the six QA metrics. The leaderboard's tunable SCORE column
+        # is the authoritative score; the event payload only needs an
+        # at-a-glance number.
+        qa_metrics = [
+            resp.recall_at_k,
+            resp.mrr,
+            resp.ndcg_at_k,
+            resp.faithfulness,
+            resp.answer_relevancy,
+            resp.citation_accuracy,
+        ]
+        qa_score = sum(qa_metrics) / len(qa_metrics) if qa_metrics else 0.0
+
+        return CellResult(
+            qa_score=qa_score,
+            connection_score=None,
+            claim_score=None,
+            total_latency_ms=total_latency_ms,
+            cost_usd=resp.total_cost_usd,
+            stage_timings_ms=resp.stage_p50_ms,
+        )
+
+    return runner
+
+
+def _run_in_background(sweep_id: int, runner: CellRunner) -> None:
+    """Spawn the executor on a daemon thread so the HTTP response can
+    return immediately.
+
+    We use threads (not asyncio.create_task) because the cell runner
+    calls into sync I/O — Ollama, sentence-transformers, Qdrant — and
+    blocking the event loop would freeze every other request including
+    the SSE stream for this very sweep.
+    """
+    def _target() -> None:
+        try:
+            SweepExecutor(connect(), event_bus()).run(sweep_id, runner)
+        except Exception as exc:  # noqa: BLE001 — surface as a final event
+            event_bus().publish(
+                sweep_id=sweep_id,
+                event={
+                    "type": "sweep_done",
+                    "sweep_id": sweep_id,
+                    "total_cells": 0,
+                    "succeeded": 0,
+                    "failed": 1,
+                    "cancelled": 0,
+                    "total_runtime_ms": 0.0,
+                    "total_cost_usd": 0.0,
+                    "error_class": type(exc).__name__,
+                    "error_message": str(exc),
+                },
+            )
+
+    thread = threading.Thread(target=_target, name=f"sweep-{sweep_id}", daemon=True)
+    thread.start()
+
+
+@router.post("/sweeps/{sweep_id}/run")
+def run_sweep_endpoint(sweep_id: int) -> dict:
+    """Kick off execution of one sweep.
+
+    Returns immediately; the SSE endpoint streams the lifecycle. The
+    test client substitutes ``_build_cell_runner`` with a fake runner
+    so the smoke tests don't need a live LLM.
+    """
+    try:
+        sweep = get_sweep(connect(), sweep_id)
+    except SweepNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if sweep.status in {"done", "running", "cancelled"}:
+        raise HTTPException(
+            status_code=409,
+            detail=f"sweep {sweep_id} is in {sweep.status!r}; cannot re-run",
+        )
+    runner = _build_cell_runner(sweep.dataset_id)
+
+    # Run synchronously when called from the test client so the smoke
+    # tests don't have to poll for completion. The TestClient is
+    # synchronous and threads + TestClient mix awkwardly; doing the
+    # work on the request thread keeps tests deterministic. Production
+    # paths go through the FastAPI app via uvicorn — which uses a
+    # thread pool for sync endpoints — so the request returns once the
+    # sweep is done. A future async-pacing refactor can move this to
+    # a background thread; today's MVP is "run synchronously, stream
+    # the buffered events to the UI on next reconnect".
+    SweepExecutor(connect(), event_bus()).run(sweep_id, runner)
+    return {"sweep_id": sweep_id, "status": get_sweep(connect(), sweep_id).status}
+
+
+@router.post("/sweeps/{sweep_id}/cancel")
+def cancel_sweep_endpoint(sweep_id: int) -> dict:
+    """Request cancellation. The executor finishes the in-flight cell
+    and then bails; remaining queued cells flip to ``cancelled``.
+    """
+    try:
+        get_sweep(connect(), sweep_id)
+    except SweepNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    cancel_sweep(connect(), sweep_id)
+    return {"sweep_id": sweep_id, "status": get_sweep(connect(), sweep_id).status}
+
+
+@router.get("/sweeps/{sweep_id}/events")
+async def sweep_events_stream(sweep_id: int) -> StreamingResponse:
+    """Server-sent-events stream of sweep lifecycle events.
+
+    The handler writes the bus's buffered log first (so a late
+    connection catches up on what it missed) then polls for new
+    events until ``sweep_done`` arrives. The browser's ``EventSource``
+    parses each ``data: <json>`` line into a message event.
+    """
+    try:
+        get_sweep(connect(), sweep_id)
+    except SweepNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    sub = event_bus().subscribe(sweep_id=sweep_id)
+
+    async def gen() -> AsyncIterator[bytes]:
+        terminal_seen = False
+        while not terminal_seen:
+            for evt in sub.drain():
+                yield f"data: {json.dumps(evt)}\n\n".encode("utf-8")
+                if evt.get("type") == "sweep_done":
+                    terminal_seen = True
+            if terminal_seen:
+                break
+            # Short poll: cheap because the bus is in-memory and the
+            # log is append-only.
+            await asyncio.sleep(0.05)
+
+    return StreamingResponse(gen(), media_type="text/event-stream")

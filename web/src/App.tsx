@@ -5,6 +5,7 @@ import { Goldens } from "./pages/Goldens";
 import { Ingest } from "./pages/Ingest";
 import { Leaderboard } from "./pages/Leaderboard";
 import { Sweep } from "./pages/Sweep";
+import { SweepRun } from "./pages/SweepRun";
 import { Trace } from "./pages/Trace";
 import { api, type Dataset, type IngestionRun } from "@/lib/api";
 
@@ -23,6 +24,7 @@ type View =
   | { kind: "goldens" }
   | { kind: "leaderboard" }
   | { kind: "sweep" }
+  | { kind: "sweep_run"; sweepId: number }
   | { kind: "chat" }
   | { kind: "trace"; traceId: number };
 
@@ -168,7 +170,18 @@ export function App() {
           />
         )}
         {view.kind === "sweep" && selectedDataset && (
-          <Sweep dataset={selectedDataset} onSweepCreated={() => {}} />
+          <Sweep
+            dataset={selectedDataset}
+            onSweepCreated={(sweep) =>
+              setView({ kind: "sweep_run", sweepId: sweep.id })
+            }
+          />
+        )}
+        {view.kind === "sweep_run" && selectedDataset && (
+          <SweepRun
+            sweepId={view.sweepId}
+            onBack={() => setView({ kind: "sweep" })}
+          />
         )}
         {view.kind === "chat" && selectedDataset && (
           <Chat
@@ -200,6 +213,8 @@ function pageTitle(view: View): string {
       return "Leaderboard";
     case "sweep":
       return "Sweep";
+    case "sweep_run":
+      return `Sweep run #${view.sweepId}`;
     case "chat":
       return "Chat";
     case "trace":

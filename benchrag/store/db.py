@@ -227,6 +227,26 @@ MIGRATIONS: list[tuple[str, str]] = [
         CREATE INDEX IF NOT EXISTS idx_query_cells_sweep_id ON query_cells(sweep_id);
         """,
     ),
+    (
+        "0014_sweep_executor_columns",
+        # Slice 13: per-cell + per-sweep execution state. ``started_at`` /
+        # ``completed_at`` are set when the executor transitions a row
+        # through ``running`` and the terminal states. ``error_class`` /
+        # ``error_message`` carry the failure reason for cells that
+        # raised; ``result_summary`` is a JSON blob with the SSE-shaped
+        # summary (qa_score / connection_score / claim_score /
+        # total_latency_ms / cost_usd) so the Sweep Run page can render
+        # done cells without joining ``eval_results``.
+        """
+        ALTER TABLE query_cells ADD COLUMN started_at      REAL;
+        ALTER TABLE query_cells ADD COLUMN completed_at    REAL;
+        ALTER TABLE query_cells ADD COLUMN error_class     TEXT;
+        ALTER TABLE query_cells ADD COLUMN error_message   TEXT;
+        ALTER TABLE query_cells ADD COLUMN result_summary  TEXT;
+        ALTER TABLE sweeps      ADD COLUMN started_at      REAL;
+        ALTER TABLE sweeps      ADD COLUMN completed_at    REAL;
+        """,
+    ),
 ]
 
 

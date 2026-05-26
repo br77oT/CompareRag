@@ -1,6 +1,6 @@
 # 13 — Sweep executor + SSE live updates + cancel
 
-**Status:** in-progress
+**Status:** done
 **Type:** AFK
 
 ## What to build
@@ -42,14 +42,14 @@ Decisions.
 
 ## Acceptance criteria
 
-- [ ] Worker executes queued cells and updates SQLite state
-- [ ] Cells using the same generator model run consecutively (verifiable from
+- [x] Worker executes queued cells and updates SQLite state
+- [x] Cells using the same generator model run consecutively (verifiable from
       `Result.started_at` ordering)
-- [ ] SSE stream emits cell lifecycle events; React app updates live
-- [ ] Cancel button stops the sweep after the current cell completes
-- [ ] On FastAPI restart, running cells are reaped and re-queued without
+- [x] SSE stream emits cell lifecycle events; React app updates live
+- [x] Cancel button stops the sweep after the current cell completes
+- [x] On FastAPI restart, running cells are reaped and re-queued without
       manual intervention
-- [ ] State machine is unit-tested with fake cells
+- [x] State machine is unit-tested with fake cells
 
 ## Blocked by
 

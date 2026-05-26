@@ -152,6 +152,8 @@ describe("Sweep page", () => {
       estimate_cost_usd: 0,
       axes: fakePlan().axes,
       created_at: 0,
+      started_at: null,
+      completed_at: null,
     });
     const onCreated = vi.fn();
 
