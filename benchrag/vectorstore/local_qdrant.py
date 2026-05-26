@@ -129,36 +129,34 @@ class LocalQdrantStore:
     def search_dense(
         self, collection: str, query_vector: list[float], k: int
     ) -> list[dict[str, Any]]:
-        from qdrant_client.http.models import NamedVector
-
         client = self._client()
-        hits = client.search(
+        # qdrant-client >=1.15 removed ``.search``; ``.query_points`` is the
+        # replacement and takes ``using=<named-vector>`` plus a raw vector.
+        resp = client.query_points(
             collection_name=self.native_collection_name(collection),
-            query_vector=NamedVector(name=DENSE_VECTOR_NAME, vector=query_vector),
+            query=query_vector,
+            using=DENSE_VECTOR_NAME,
             limit=k,
+            with_payload=True,
         )
-        return [{"score": h.score, **(h.payload or {})} for h in hits]
+        return [{"score": h.score, **(h.payload or {})} for h in resp.points]
 
     def search_sparse(
         self, collection: str, sparse_vector: SparseVector, k: int
     ) -> list[dict[str, Any]]:
-        from qdrant_client.http.models import (
-            NamedSparseVector,
-            SparseVector as QdrantSparseVector,
-        )
+        from qdrant_client.http.models import SparseVector as QdrantSparseVector
 
         client = self._client()
-        hits = client.search(
+        resp = client.query_points(
             collection_name=self.native_collection_name(collection),
-            query_vector=NamedSparseVector(
-                name=SPARSE_VECTOR_NAME,
-                vector=QdrantSparseVector(
-                    indices=sparse_vector.indices, values=sparse_vector.values
-                ),
+            query=QdrantSparseVector(
+                indices=sparse_vector.indices, values=sparse_vector.values
             ),
+            using=SPARSE_VECTOR_NAME,
             limit=k,
+            with_payload=True,
         )
-        return [{"score": h.score, **(h.payload or {})} for h in hits]
+        return [{"score": h.score, **(h.payload or {})} for h in resp.points]
 
     def delete_collection(self, collection: str) -> None:
         client = self._client()

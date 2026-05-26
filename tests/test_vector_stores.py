@@ -102,11 +102,14 @@ class _FakeQdrantClient:
             {"collection_name": collection_name, "points": list(points), "wait": wait}
         )
 
-    def search(self, *, collection_name, query_vector, limit):
+    def query_points(
+        self, *, collection_name, query, using, limit, with_payload=True
+    ):
         self.search_calls.append(
             {
                 "collection_name": collection_name,
-                "query_vector": query_vector,
+                "query": query,
+                "using": using,
                 "limit": limit,
             }
         )
@@ -116,14 +119,19 @@ class _FakeQdrantClient:
                 self.score = score
                 self.payload = payload
 
-        # Decide which result set to return based on the query_vector type.
-        # NamedSparseVector has a ``vector`` (SparseVector) attr; NamedVector has
-        # a ``vector`` list. We tell them apart by checking for "indices".
-        is_sparse = hasattr(query_vector, "vector") and hasattr(
-            query_vector.vector, "indices"
-        )
+        class _Resp:
+            def __init__(self, points):
+                self.points = points
+
+        # Dense queries pass a raw ``list[float]``; sparse queries pass a
+        # ``SparseVector`` with ``indices``/``values``.
+        is_sparse = hasattr(query, "indices")
         results = self.sparse_results if is_sparse else self.dense_results
-        return [_Hit(r.get("score", 1.0), {k: v for k, v in r.items() if k != "score"}) for r in results[:limit]]
+        points = [
+            _Hit(r.get("score", 1.0), {k: v for k, v in r.items() if k != "score"})
+            for r in results[:limit]
+        ]
+        return _Resp(points)
 
     def delete_collection(self, *, collection_name):
         self.deleted.append(collection_name)

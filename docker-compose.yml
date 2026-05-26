@@ -3,8 +3,8 @@ services:
     image: qdrant/qdrant:v1.12.4
     container_name: benchrag-qdrant
     ports:
-      - "6333:6333"
-      - "6334:6334"
+      - "${BENCHRAG_QDRANT_PORT:-6333}:6333"
+      - "${BENCHRAG_QDRANT_GRPC_PORT:-6334}:6334"
     volumes:
       - qdrant_storage:/qdrant/storage
     restart: unless-stopped
@@ -13,7 +13,7 @@ services:
     image: ollama/ollama:0.4.4
     container_name: benchrag-ollama
     ports:
-      - "11434:11434"
+      - "${BENCHRAG_OLLAMA_PORT:-11434}:11434"
     volumes:
       - ollama_models:/root/.ollama
     restart: unless-stopped
