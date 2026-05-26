@@ -6,9 +6,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 type Props = {
   onSelect?: (dataset: Dataset) => void;
+  selectedDatasetId?: number | null;
 };
 
-export function Datasets({ onSelect }: Props) {
+export function Datasets({ onSelect, selectedDatasetId }: Props) {
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [name, setName] = useState("");
   const [corpusPath, setCorpusPath] = useState("");
@@ -100,10 +101,17 @@ export function Datasets({ onSelect }: Props) {
             <p className="text-sm text-slate-500">No datasets yet.</p>
           ) : (
             <ul className="space-y-2" aria-label="datasets">
-              {datasets.map((d) => (
+              {datasets.map((d) => {
+                const isSelected = d.id === selectedDatasetId;
+                return (
                 <li
                   key={d.id}
-                  className="flex items-center justify-between rounded border border-slate-100 p-2 text-sm"
+                  aria-current={isSelected ? "true" : undefined}
+                  className={`flex items-center justify-between rounded border p-2 text-sm ${
+                    isSelected
+                      ? "border-blue-300 bg-blue-50"
+                      : "border-slate-100"
+                  }`}
                 >
                   <div>
                     <div className="font-semibold">{d.name}</div>
@@ -128,7 +136,8 @@ export function Datasets({ onSelect }: Props) {
                     </Button>
                   </div>
                 </li>
-              ))}
+                );
+              })}
             </ul>
           )}
         </CardContent>

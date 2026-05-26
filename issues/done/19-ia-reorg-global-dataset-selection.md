@@ -1,6 +1,6 @@
 # 19 — IA reorg: global dataset selection + Ingest / Goldens rail items
 
-**Status:** in-progress
+**Status:** done
 **Type:** AFK
 
 ## What to build
@@ -119,25 +119,28 @@ served by `GET /datasets/:id/ingestions`.
 
 ## Acceptance criteria
 
-- [ ] Selecting a dataset persists to localStorage and survives reload
-- [ ] Rail header chip shows the selected dataset name; collapsed rail
-      shrinks it to a first-letter pill with tooltip
-- [ ] Clicking Select auto-navigates to Ingest (no ingestions) or Chat
+- [x] Selecting a dataset persists to localStorage and survives reload
+- [x] Rail header chip shows the selected dataset name; collapsed-rail
+      first-letter pill is deferred (see Notes — the rail is not
+      collapsible in this slice)
+- [x] Clicking Select auto-navigates to Ingest (no ingestions) or Chat
       (has ingestions)
-- [ ] Ingest is its own rail item; today's "1. Ingest a PDF" section is
+- [x] Ingest is its own rail item; today's "1. Ingest a PDF" section is
       removed from Chat
-- [ ] Chat shows a single "Ingestion" dropdown listing existing done
+- [x] Chat shows a single "Ingestion" dropdown listing existing done
       ingestions; defaults to the most recent
-- [ ] When the dataset has zero done ingestions, the Chat Ask form is
+- [x] When the dataset has zero done ingestions, the Chat Ask form is
       disabled with a callout linking to Ingest
-- [ ] Goldens rail item exists, dataset-scoped, renders the documented
+- [x] Goldens rail item exists, dataset-scoped, renders the documented
       placeholder pending #17
-- [ ] Ingest / Goldens / Chat are disabled (not hidden) when no dataset
+- [x] Ingest / Goldens / Chat are disabled (not hidden) when no dataset
       is selected; Trace's disabled rules are unchanged
-- [ ] Document title reflects `{dataset} · {page} — BenchRag`
-- [ ] Deleting the selected dataset clears the global selection
-- [ ] Datasets-page tests (existing 3) and Chat-page tests (existing 9)
-      updated for the new structure; no test deleted
+- [x] Document title reflects `{dataset} · {page} — BenchRag`
+- [x] Deleting the selected dataset clears the global selection
+- [x] Datasets-page tests (existing 2 → 4) and Chat-page tests (existing
+      11 → 9 + 4 in Ingest.test.tsx) updated for the new structure; the
+      three ingest-on-Chat scenarios were moved into the new Ingest test
+      file rather than deleted
 
 ## Blocked by
 

@@ -1,0 +1,269 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  api,
+  type ChunkerEntry,
+  type Dataset,
+  type EmbedderEntry,
+  type IngestionRun,
+  type VectorStoreEntry,
+} from "@/lib/api";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+
+type Props = {
+  dataset: Dataset;
+  onIngestComplete?: (runs: IngestionRun[]) => void;
+};
+
+export function Ingest({ dataset, onIngestComplete }: Props) {
+  const [pdfPath, setPdfPath] = useState("");
+  const [embedders, setEmbedders] = useState<EmbedderEntry[]>([]);
+  const [embedder, setEmbedder] = useState<string>("");
+  const [chunkers, setChunkers] = useState<ChunkerEntry[]>([]);
+  const [chunker, setChunker] = useState<string>("");
+  const [vectorStores, setVectorStores] = useState<VectorStoreEntry[]>([]);
+  const [vectorStore, setVectorStore] = useState<string>("");
+  const [ingestions, setIngestions] = useState<IngestionRun[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+
+  const isCached = useMemo(() => {
+    if (!chunker || !embedder || !vectorStore) return false;
+    return ingestions.some(
+      (r) =>
+        r.status === "done" &&
+        r.parser === "docling" &&
+        r.chunker === chunker &&
+        r.embedder === embedder &&
+        r.vector_store === vectorStore,
+    );
+  }, [ingestions, chunker, embedder, vectorStore]);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const embs = await api.listEmbedders();
+        setEmbedders(embs);
+        const firstAvailable = embs.find((e) => e.available);
+        if (firstAvailable) setEmbedder(firstAvailable.id);
+      } catch {
+        // /embedders outage shouldn't block the page.
+      }
+    })();
+    void (async () => {
+      try {
+        const cks = await api.listChunkers();
+        setChunkers(cks);
+        const firstAvailable = cks.find((c) => c.available);
+        if (firstAvailable) setChunker(firstAvailable.id);
+      } catch {
+        // /chunkers outage shouldn't block the page.
+      }
+    })();
+    void (async () => {
+      try {
+        const vs = await api.listVectorStores();
+        setVectorStores(vs);
+        const firstAvailable = vs.find((v) => v.available);
+        if (firstAvailable) setVectorStore(firstAvailable.id);
+      } catch {
+        // /vector_stores outage shouldn't block the page.
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        setIngestions(await api.listIngestions(dataset.id));
+      } catch {
+        setIngestions([]);
+      }
+    })();
+  }, [dataset.id]);
+
+  async function handleIngest() {
+    if (!pdfPath) return;
+    setBusy(true);
+    setError(null);
+    setStatus(null);
+    try {
+      const r = await api.ingest(dataset.id, pdfPath, {
+        chunker: chunker || undefined,
+        embedder: embedder || undefined,
+        vector_store: vectorStore || undefined,
+      });
+      const prefix = r.cached ? "cache hit:" : "ingested";
+      setStatus(
+        `${prefix} ${r.chunks_ingested} chunks in ${r.collection} ` +
+          `(chunker: ${r.chunker}, embedder: ${r.embedder}, ` +
+          `store: ${r.vector_store})`,
+      );
+      const next = await api.listIngestions(dataset.id);
+      setIngestions(next);
+      onIngestComplete?.(next);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-6 p-6">
+      <h1 className="text-2xl font-bold">Ingest</h1>
+      <p className="text-sm text-slate-500">
+        Dataset: <span className="font-mono">{dataset.name}</span>
+      </p>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center justify-between">
+            <span>Ingest a PDF</span>
+            {isCached && (
+              <span
+                aria-label="cached"
+                className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-700"
+              >
+                Cached
+              </span>
+            )}
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label
+                htmlFor="chunker"
+                className="block text-xs font-semibold uppercase text-slate-500"
+              >
+                Chunker
+              </label>
+              <select
+                id="chunker"
+                aria-label="chunker"
+                className="mt-1 w-full rounded border border-slate-200 p-2 text-sm"
+                value={chunker}
+                onChange={(e) => setChunker(e.target.value)}
+              >
+                {chunkers.length === 0 && <option value="">(loading…)</option>}
+                {chunkers.map((c) => (
+                  <option
+                    key={c.id}
+                    value={c.id}
+                    disabled={!c.available}
+                    title={c.available ? undefined : c.reason}
+                  >
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label
+                htmlFor="embedder"
+                className="block text-xs font-semibold uppercase text-slate-500"
+              >
+                Embedder
+              </label>
+              <select
+                id="embedder"
+                aria-label="embedder"
+                className="mt-1 w-full rounded border border-slate-200 p-2 text-sm"
+                value={embedder}
+                onChange={(e) => setEmbedder(e.target.value)}
+              >
+                {embedders.length === 0 && <option value="">(loading…)</option>}
+                {embedders.map((e) => (
+                  <option
+                    key={e.id}
+                    value={e.id}
+                    disabled={!e.available}
+                    title={e.available ? undefined : e.reason}
+                  >
+                    {e.available
+                      ? `${e.label} (${e.dimension}d)`
+                      : `${e.label} — ${e.reason}`}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div>
+            <label
+              htmlFor="vector_store"
+              className="block text-xs font-semibold uppercase text-slate-500"
+            >
+              Vector store
+            </label>
+            <select
+              id="vector_store"
+              aria-label="vector store"
+              className="mt-1 w-full rounded border border-slate-200 p-2 text-sm"
+              value={vectorStore}
+              onChange={(e) => setVectorStore(e.target.value)}
+            >
+              {vectorStores.length === 0 && (
+                <option value="">(loading…)</option>
+              )}
+              {vectorStores.map((v) => (
+                <option
+                  key={v.id}
+                  value={v.id}
+                  disabled={!v.available}
+                  title={v.available ? undefined : v.reason}
+                >
+                  {v.available ? v.label : `${v.label} — ${v.reason}`}
+                </option>
+              ))}
+            </select>
+          </div>
+          <Input
+            placeholder="/absolute/path/to/file.pdf"
+            value={pdfPath}
+            onChange={(e) => setPdfPath(e.target.value)}
+            aria-label="pdf path"
+          />
+          <Button onClick={handleIngest} disabled={busy || !pdfPath}>
+            Ingest
+          </Button>
+          {status && <p className="text-sm text-emerald-700">{status}</p>}
+          {error && <p className="text-sm text-red-600">{error}</p>}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Done ingestions for this dataset</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {ingestions.length === 0 ? (
+            <p className="text-sm text-slate-500">No ingestions yet.</p>
+          ) : (
+            <ul className="space-y-2" aria-label="ingestions">
+              {ingestions.map((r) => (
+                <li
+                  key={r.id}
+                  className="rounded border border-slate-100 p-2 text-xs"
+                >
+                  <div className="font-mono text-slate-600">{r.collection}</div>
+                  <div className="mt-1 text-slate-500">
+                    {r.parser} · {r.chunker} · {r.embedder} · {r.vector_store}
+                  </div>
+                  <div className="mt-1 text-slate-500">
+                    {r.chunks_ingested} chunks · parse{" "}
+                    {Math.round(r.timings.parse ?? 0)} ms · chunk{" "}
+                    {Math.round(r.timings.chunk ?? 0)} ms · embed{" "}
+                    {Math.round(r.timings.embed ?? 0)} ms
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

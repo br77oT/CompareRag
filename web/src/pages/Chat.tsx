@@ -2,15 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import {
   api,
   RETRIEVERS,
-  type ChunkerEntry,
   type Dataset,
-  type EmbedderEntry,
   type GeneratorEntry,
   type IngestionRun,
   type QueryResponse,
   type RetrieveCompareResponse,
   type RetrieverName,
-  type VectorStoreEntry,
 } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,154 +15,87 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { CitationChip } from "@/components/CitationChip";
 
 type ChatProps = {
+  dataset: Dataset;
   onViewTrace?: (traceId: number) => void;
+  onGotoIngest?: () => void;
 };
 
-export function Chat({ onViewTrace }: ChatProps = {}) {
-  const [datasets, setDatasets] = useState<Dataset[]>([]);
-  const [datasetId, setDatasetId] = useState<number | null>(null);
-  const [pdfPath, setPdfPath] = useState("");
+export function Chat({ dataset, onViewTrace, onGotoIngest }: ChatProps) {
   const [question, setQuestion] = useState("");
   const [retriever, setRetriever] = useState<RetrieverName>("dense");
   const [generators, setGenerators] = useState<GeneratorEntry[]>([]);
   const [generator, setGenerator] = useState<string>("");
-  const [embedders, setEmbedders] = useState<EmbedderEntry[]>([]);
-  const [embedder, setEmbedder] = useState<string>("");
-  const [chunkers, setChunkers] = useState<ChunkerEntry[]>([]);
-  const [chunker, setChunker] = useState<string>("");
-  const [vectorStores, setVectorStores] = useState<VectorStoreEntry[]>([]);
-  const [vectorStore, setVectorStore] = useState<string>("");
   const [ingestions, setIngestions] = useState<IngestionRun[]>([]);
+  // Slice 19: the operator picks an existing done IngestionRun instead of
+  // re-specifying (chunker, embedder, vector_store) at query time. The
+  // dropdown stores the run id; chunker/embedder/vector_store are
+  // derived from it when /query is called.
+  const [ingestionId, setIngestionId] = useState<number | null>(null);
   const [answer, setAnswer] = useState<QueryResponse | null>(null);
   const [compare, setCompare] = useState<RetrieveCompareResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [ingestStatus, setIngestStatus] = useState<string | null>(null);
 
-  // Slice 07: a "Cached" badge appears when the currently-selected
-  // (parser, chunker, embedder, vector_store) tuple already has a done
-  // IngestionRun. Slice 15 added vector_store as the fourth dimension —
-  // the same chunks ingested into local Qdrant and Pinecone are two
-  // distinct cached runs.
-  const isCached = useMemo(() => {
-    if (!chunker || !embedder || !vectorStore) return false;
-    return ingestions.some(
-      (r) =>
-        r.status === "done" &&
-        r.parser === "docling" &&
-        r.chunker === chunker &&
-        r.embedder === embedder &&
-        r.vector_store === vectorStore,
-    );
-  }, [ingestions, chunker, embedder, vectorStore]);
+  const doneIngestions = useMemo(
+    () => ingestions.filter((r) => r.status === "done"),
+    [ingestions],
+  );
+
+  const selectedIngestion = useMemo(
+    () => doneIngestions.find((r) => r.id === ingestionId) ?? null,
+    [doneIngestions, ingestionId],
+  );
 
   useEffect(() => {
     void (async () => {
       try {
-        const list = await api.listDatasets();
-        setDatasets(list);
-        if (list.length > 0 && datasetId === null) setDatasetId(list[0].id);
-      } catch (e: unknown) {
-        setError(e instanceof Error ? e.message : String(e));
-      }
-    })();
-    void (async () => {
-      try {
         const gens = await api.listGenerators();
         setGenerators(gens);
-        // Pick the first available generator as the default.
         const firstAvailable = gens.find((g) => g.available);
         if (firstAvailable) setGenerator(firstAvailable.id);
       } catch {
         // /generators outage shouldn't block the page.
       }
     })();
-    void (async () => {
-      try {
-        const embs = await api.listEmbedders();
-        setEmbedders(embs);
-        const firstAvailable = embs.find((e) => e.available);
-        if (firstAvailable) setEmbedder(firstAvailable.id);
-      } catch {
-        // /embedders outage shouldn't block the page.
-      }
-    })();
-    void (async () => {
-      try {
-        const cks = await api.listChunkers();
-        setChunkers(cks);
-        const firstAvailable = cks.find((c) => c.available);
-        if (firstAvailable) setChunker(firstAvailable.id);
-      } catch {
-        // /chunkers outage shouldn't block the page.
-      }
-    })();
-    void (async () => {
-      try {
-        const vs = await api.listVectorStores();
-        setVectorStores(vs);
-        const firstAvailable = vs.find((v) => v.available);
-        if (firstAvailable) setVectorStore(firstAvailable.id);
-      } catch {
-        // /vector_stores outage shouldn't block the page.
-      }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    if (datasetId === null) {
-      setIngestions([]);
-      return;
-    }
     void (async () => {
       try {
-        setIngestions(await api.listIngestions(datasetId));
+        const rs = await api.listIngestions(dataset.id);
+        setIngestions(rs);
+        // Default to the most recent done ingestion (highest id wins —
+        // list_runs_for_dataset orders by id).
+        const done = rs.filter((r) => r.status === "done");
+        if (done.length > 0) setIngestionId(done[done.length - 1].id);
+        else setIngestionId(null);
       } catch {
         setIngestions([]);
+        setIngestionId(null);
       }
     })();
-  }, [datasetId]);
+  }, [dataset.id]);
 
-  async function handleIngest() {
-    if (!pdfPath || datasetId === null) return;
-    setBusy(true);
-    setError(null);
-    setIngestStatus(null);
-    try {
-      const r = await api.ingest(datasetId, pdfPath, {
-        chunker: chunker || undefined,
-        embedder: embedder || undefined,
-        vector_store: vectorStore || undefined,
-      });
-      const prefix = r.cached ? "cache hit:" : "ingested";
-      setIngestStatus(
-        `${prefix} ${r.chunks_ingested} chunks in ${r.collection} ` +
-          `(chunker: ${r.chunker}, embedder: ${r.embedder}, ` +
-          `store: ${r.vector_store})`,
-      );
-      // Refresh the cached-runs list so the badge updates immediately.
-      setIngestions(await api.listIngestions(datasetId));
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
+  const ingestOpts = useMemo(() => {
+    if (!selectedIngestion) return {};
+    return {
+      chunker: selectedIngestion.chunker,
+      embedder: selectedIngestion.embedder,
+      vector_store: selectedIngestion.vector_store,
+    };
+  }, [selectedIngestion]);
 
   async function handleAsk() {
-    if (!question || datasetId === null) return;
+    if (!question || !selectedIngestion) return;
     setBusy(true);
     setError(null);
     setAnswer(null);
     setCompare(null);
     try {
       setAnswer(
-        await api.query(datasetId, question, retriever, {
+        await api.query(dataset.id, question, retriever, {
           generator: generator || undefined,
-          chunker: chunker || undefined,
-          embedder: embedder || undefined,
-          vector_store: vectorStore || undefined,
+          ...ingestOpts,
         }),
       );
     } catch (e: unknown) {
@@ -176,7 +106,7 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
   }
 
   async function handleCompare() {
-    if (!question || datasetId === null) return;
+    if (!question || !selectedIngestion) return;
     setBusy(true);
     setError(null);
     setAnswer(null);
@@ -184,14 +114,10 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
     try {
       setCompare(
         await api.retrieveCompare(
-          datasetId,
+          dataset.id,
           question,
           RETRIEVERS.map((r) => r.id),
-          {
-            chunker: chunker || undefined,
-            embedder: embedder || undefined,
-            vector_store: vectorStore || undefined,
-          },
+          ingestOpts,
         ),
       );
     } catch (e: unknown) {
@@ -201,156 +127,60 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
     }
   }
 
+  const askDisabled = busy || !question || !selectedIngestion;
+
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-6">
-      <h1 className="text-2xl font-bold">BenchRag — Chat</h1>
+      <h1 className="text-2xl font-bold">Chat</h1>
+      <p className="text-sm text-slate-500">
+        Dataset: <span className="font-mono">{dataset.name}</span>
+      </p>
 
       <Card>
         <CardHeader>
-          <CardTitle>Dataset</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {datasets.length === 0 ? (
-            <p className="text-sm text-amber-700">
-              No datasets yet. Create one on the Datasets page first.
-            </p>
-          ) : (
-            <select
-              aria-label="dataset"
-              className="w-full rounded border border-slate-200 p-2 text-sm"
-              value={datasetId ?? ""}
-              onChange={(e) => setDatasetId(Number(e.target.value))}
-            >
-              {datasets.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name}
-                </option>
-              ))}
-            </select>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center justify-between">
-            <span>1. Ingest a PDF</span>
-            {isCached && (
-              <span
-                aria-label="cached"
-                className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-700"
-              >
-                Cached
-              </span>
-            )}
-          </CardTitle>
+          <CardTitle>Ask a question</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label
-                htmlFor="chunker"
-                className="block text-xs font-semibold uppercase text-slate-500"
-              >
-                Chunker
-              </label>
-              <select
-                id="chunker"
-                aria-label="chunker"
-                className="mt-1 w-full rounded border border-slate-200 p-2 text-sm"
-                value={chunker}
-                onChange={(e) => setChunker(e.target.value)}
-              >
-                {chunkers.length === 0 && <option value="">(loading…)</option>}
-                {chunkers.map((c) => (
-                  <option
-                    key={c.id}
-                    value={c.id}
-                    disabled={!c.available}
-                    title={c.available ? undefined : c.reason}
-                  >
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label
-                htmlFor="embedder"
-                className="block text-xs font-semibold uppercase text-slate-500"
-              >
-                Embedder
-              </label>
-              <select
-                id="embedder"
-                aria-label="embedder"
-                className="mt-1 w-full rounded border border-slate-200 p-2 text-sm"
-                value={embedder}
-                onChange={(e) => setEmbedder(e.target.value)}
-              >
-                {embedders.length === 0 && <option value="">(loading…)</option>}
-                {embedders.map((e) => (
-                  <option
-                    key={e.id}
-                    value={e.id}
-                    disabled={!e.available}
-                    title={e.available ? undefined : e.reason}
-                  >
-                    {e.available
-                      ? `${e.label} (${e.dimension}d)`
-                      : `${e.label} — ${e.reason}`}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-          <div>
-            <label
-              htmlFor="vector_store"
-              className="block text-xs font-semibold uppercase text-slate-500"
+          {doneIngestions.length === 0 ? (
+            <div
+              role="status"
+              className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800"
             >
-              Vector store
-            </label>
-            <select
-              id="vector_store"
-              aria-label="vector store"
-              className="mt-1 w-full rounded border border-slate-200 p-2 text-sm"
-              value={vectorStore}
-              onChange={(e) => setVectorStore(e.target.value)}
-            >
-              {vectorStores.length === 0 && (
-                <option value="">(loading…)</option>
-              )}
-              {vectorStores.map((v) => (
-                <option
-                  key={v.id}
-                  value={v.id}
-                  disabled={!v.available}
-                  title={v.available ? undefined : v.reason}
+              No ingestions yet for this dataset.{" "}
+              {onGotoIngest && (
+                <button
+                  type="button"
+                  onClick={onGotoIngest}
+                  className="font-semibold text-blue-600 underline"
                 >
-                  {v.available ? v.label : `${v.label} — ${v.reason}`}
-                </option>
-              ))}
-            </select>
-          </div>
-          <Input
-            placeholder="/absolute/path/to/file.pdf"
-            value={pdfPath}
-            onChange={(e) => setPdfPath(e.target.value)}
-            aria-label="pdf path"
-          />
-          <Button onClick={handleIngest} disabled={busy || !pdfPath || datasetId === null}>
-            Ingest
-          </Button>
-          {ingestStatus && <p className="text-sm text-emerald-700">{ingestStatus}</p>}
-        </CardContent>
-      </Card>
+                  Ingest something first →
+                </button>
+              )}
+            </div>
+          ) : (
+            <div>
+              <label
+                htmlFor="ingestion"
+                className="block text-xs font-semibold uppercase text-slate-500"
+              >
+                Ingestion
+              </label>
+              <select
+                id="ingestion"
+                aria-label="ingestion"
+                className="mt-1 w-full rounded border border-slate-200 p-2 text-sm"
+                value={ingestionId ?? ""}
+                onChange={(e) => setIngestionId(Number(e.target.value))}
+              >
+                {doneIngestions.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.chunker} · {r.embedder} · {r.vector_store}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>2. Ask a question</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label
@@ -365,6 +195,7 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
                 className="mt-1 w-full rounded border border-slate-200 p-2 text-sm"
                 value={retriever}
                 onChange={(e) => setRetriever(e.target.value as RetrieverName)}
+                disabled={doneIngestions.length === 0}
               >
                 {RETRIEVERS.map((r) => (
                   <option key={r.id} value={r.id}>
@@ -386,6 +217,7 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
                 className="mt-1 w-full rounded border border-slate-200 p-2 text-sm"
                 value={generator}
                 onChange={(e) => setGenerator(e.target.value)}
+                disabled={doneIngestions.length === 0}
               >
                 {generators.length === 0 && (
                   <option value="">(loading…)</option>
@@ -407,16 +239,17 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
             placeholder="What does the document say about …?"
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && !busy && handleAsk()}
+            onKeyDown={(e) => e.key === "Enter" && !askDisabled && handleAsk()}
             aria-label="question"
+            disabled={doneIngestions.length === 0}
           />
           <div className="flex gap-2">
-            <Button onClick={handleAsk} disabled={busy || !question || datasetId === null}>
+            <Button onClick={handleAsk} disabled={askDisabled}>
               Ask
             </Button>
             <Button
               onClick={handleCompare}
-              disabled={busy || !question || datasetId === null}
+              disabled={askDisabled}
               className="bg-slate-100 text-slate-900 shadow-none hover:bg-slate-200"
             >
               Compare retrievers
