@@ -1,6 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, type Dataset, type EvalResult, type IngestionRun } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import {
+  DEFAULT_WEIGHTS,
+  METRIC_KEYS,
+  buildScoreContext,
+  computeScore,
+  type MetricKey,
+  type Weights,
+} from "@/lib/scoring";
 
 type Props = {
   dataset: Dataset;
@@ -12,7 +21,36 @@ type SortKey = string;
 
 type Row = EvalResult & {
   ingest_total_ms: number | null;
+  score: number;
 };
+
+const WEIGHT_LABELS: Record<MetricKey, string> = {
+  recall_at_k: "recall@5",
+  mrr: "MRR",
+  ndcg_at_k: "nDCG@5",
+  faithfulness: "faithfulness",
+  answer_relevancy: "answer relevancy",
+  citation_accuracy: "citation accuracy",
+  connection_score: "connection score",
+  claim_score: "claim score",
+  latency_penalty: "latency penalty",
+  cost_penalty: "cost penalty",
+};
+
+function weightsStorageKey(datasetId: number): string {
+  return `benchrag.leaderboard.weights.${datasetId}`;
+}
+
+function loadWeights(datasetId: number): Weights {
+  try {
+    const raw = localStorage.getItem(weightsStorageKey(datasetId));
+    if (!raw) return { ...DEFAULT_WEIGHTS };
+    const parsed = JSON.parse(raw) as Partial<Weights>;
+    return { ...DEFAULT_WEIGHTS, ...parsed };
+  } catch {
+    return { ...DEFAULT_WEIGHTS };
+  }
+}
 
 // Slice 10: the per-dataset leaderboard. One row per persisted
 // :class:`EvalResultRow`; clicking a row drills into a representative
@@ -21,12 +59,29 @@ type Row = EvalResult & {
 // records per-stage QA latency, not generate-time — that gets filled
 // in by slice 13's sweep executor; the column simply omits stages
 // that didn't report any timings.
+//
+// Slice 11: composite SCORE column + tunable weights panel. SCORE is
+// the leftmost data column and is the default sort; weights live in
+// localStorage scoped to the dataset id, so an operator can tune one
+// dataset's headline without affecting the others.
 export function Leaderboard({ dataset, onViewTrace }: Props) {
   const [results, setResults] = useState<EvalResult[] | null>(null);
   const [ingestions, setIngestions] = useState<IngestionRun[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [sortBy, setSortBy] = useState<SortKey>("recall_at_k");
+  const [sortBy, setSortBy] = useState<SortKey>("score");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
+  const [weights, setWeights] = useState<Weights>(() => loadWeights(dataset.id));
+
+  useEffect(() => {
+    setWeights(loadWeights(dataset.id));
+  }, [dataset.id]);
+
+  useEffect(() => {
+    localStorage.setItem(
+      weightsStorageKey(dataset.id),
+      JSON.stringify(weights),
+    );
+  }, [dataset.id, weights]);
 
   useEffect(() => {
     let live = true;
@@ -64,6 +119,21 @@ export function Leaderboard({ dataset, onViewTrace }: Props) {
 
   const rows: Row[] = useMemo(() => {
     if (!results) return [];
+    const ctx = buildScoreContext(
+      results.map((r) => ({
+        recall_at_k: r.recall_at_k,
+        mrr: r.mrr,
+        ndcg_at_k: r.ndcg_at_k,
+        faithfulness: r.faithfulness,
+        answer_relevancy: r.answer_relevancy,
+        citation_accuracy: r.citation_accuracy,
+        connection_score: null,
+        claim_score: null,
+        stage_p50_ms: r.stage_p50_ms ?? {},
+        total_cost_usd: r.total_cost_usd,
+        sample_count: r.sample_count,
+      })),
+    );
     return results.map((r) => {
       const match = ingestions.find(
         (run) =>
@@ -75,9 +145,26 @@ export function Leaderboard({ dataset, onViewTrace }: Props) {
       const total = match
         ? Object.values(match.timings).reduce((a, b) => a + b, 0)
         : null;
-      return { ...r, ingest_total_ms: total };
+      const score = computeScore(
+        {
+          recall_at_k: r.recall_at_k,
+          mrr: r.mrr,
+          ndcg_at_k: r.ndcg_at_k,
+          faithfulness: r.faithfulness,
+          answer_relevancy: r.answer_relevancy,
+          citation_accuracy: r.citation_accuracy,
+          connection_score: null,
+          claim_score: null,
+          stage_p50_ms: r.stage_p50_ms ?? {},
+          total_cost_usd: r.total_cost_usd,
+          sample_count: r.sample_count,
+        },
+        weights,
+        ctx,
+      );
+      return { ...r, ingest_total_ms: total, score };
     });
-  }, [results, ingestions]);
+  }, [results, ingestions, weights]);
 
   const sortedRows = useMemo(() => {
     const copy = [...rows];
@@ -95,6 +182,14 @@ export function Leaderboard({ dataset, onViewTrace }: Props) {
     }
   }
 
+  function updateWeight(key: MetricKey, value: number) {
+    setWeights((w) => ({ ...w, [key]: value }));
+  }
+
+  function resetWeights() {
+    setWeights({ ...DEFAULT_WEIGHTS });
+  }
+
   if (error) {
     return (
       <div className="mx-auto max-w-6xl p-6">
@@ -109,6 +204,12 @@ export function Leaderboard({ dataset, onViewTrace }: Props) {
       <p className="text-sm text-slate-500">
         Dataset: <span className="font-mono">{dataset.name}</span>
       </p>
+
+      <WeightsPanel
+        weights={weights}
+        onChange={updateWeight}
+        onReset={resetWeights}
+      />
 
       {results && results.length === 0 ? (
         <Card>
@@ -129,6 +230,13 @@ export function Leaderboard({ dataset, onViewTrace }: Props) {
               <table className="w-full text-xs">
                 <thead className="bg-slate-50 text-slate-600">
                   <tr>
+                    <Th
+                      label="SCORE"
+                      sortKey="score"
+                      active={sortBy === "score"}
+                      dir={sortDir}
+                      onSort={() => toggleSort("score")}
+                    />
                     {APPROACH_COLUMNS.map((c) => (
                       <Th
                         key={c.key}
@@ -257,6 +365,75 @@ function Th({
   );
 }
 
+function WeightsPanel({
+  weights,
+  onChange,
+  onReset,
+}: {
+  weights: Weights;
+  onChange: (key: MetricKey, value: number) => void;
+  onReset: () => void;
+}) {
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center justify-between space-y-0">
+        <CardTitle className="text-base">Weights</CardTitle>
+        <Button onClick={onReset} className="px-3 py-1 text-xs">
+          Reset weights
+        </Button>
+      </CardHeader>
+      <CardContent>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {METRIC_KEYS.map((k) => (
+            <WeightSlider
+              key={k}
+              metricKey={k}
+              label={WEIGHT_LABELS[k]}
+              value={weights[k]}
+              onChange={(v) => onChange(k, v)}
+            />
+          ))}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function WeightSlider({
+  metricKey,
+  label,
+  value,
+  onChange,
+}: {
+  metricKey: MetricKey;
+  label: string;
+  value: number;
+  onChange: (v: number) => void;
+}) {
+  // Penalty weights run from -1 → 0; quality weights from 0 → 1. Both
+  // share the same 0.01 step so an operator can tune in fine increments.
+  const isPenalty = metricKey === "latency_penalty" || metricKey === "cost_penalty";
+  const min = isPenalty ? -1 : 0;
+  const max = isPenalty ? 0 : 1;
+  return (
+    <label className="flex flex-col gap-1 text-xs text-slate-700">
+      <span className="flex items-center justify-between">
+        <span>{label}</span>
+        <span className="font-mono text-slate-500">{value.toFixed(2)}</span>
+      </span>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={0.01}
+        value={value}
+        aria-label={`weight: ${label}`}
+        onChange={(e) => onChange(parseFloat(e.currentTarget.value))}
+      />
+    </label>
+  );
+}
+
 function LeaderRow({
   row,
   stageNames,
@@ -275,6 +452,9 @@ function LeaderRow({
         clickable ? "cursor-pointer hover:bg-slate-50" : ""
       }`}
     >
+      <td className="px-2 py-1 text-right font-mono font-semibold" data-testid="col-score">
+        {row.score.toFixed(3)}
+      </td>
       <td className="px-2 py-1 font-mono" data-testid="col-parser">
         {row.parser}
       </td>
@@ -348,6 +528,7 @@ function rowValue(r: Row, key: SortKey): number | string | null {
   if (key.startsWith("p50:")) return r.stage_p50_ms?.[key.slice(4)] ?? 0;
   if (key.startsWith("p95:")) return r.stage_p95_ms?.[key.slice(4)] ?? 0;
   if (key === "ingest_total_ms") return r.ingest_total_ms;
+  if (key === "score") return r.score;
   if (key === "cost_per_query") {
     return r.sample_count > 0 ? r.total_cost_usd / r.sample_count : 0;
   }

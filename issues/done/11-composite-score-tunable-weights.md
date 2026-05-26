@@ -1,6 +1,6 @@
 # 11 — Composite SCORE with tunable weights
 
-**Status:** in-progress
+**Status:** done
 **Type:** AFK
 
 ## What to build
@@ -38,10 +38,10 @@ Decisions.
 
 ## Acceptance criteria
 
-- [ ] SCORE column appears as the leftmost data column on the leaderboard
-- [ ] Sliders change weights and re-rank immediately
-- [ ] Reset button restores default weights
-- [ ] Weight choices persist across reloads (per dataset)
+- [x] SCORE column appears as the leftmost data column on the leaderboard
+- [x] Sliders change weights and re-rank immediately
+- [x] Reset button restores default weights
+- [x] Weight choices persist across reloads (per dataset)
 
 ## Blocked by
 

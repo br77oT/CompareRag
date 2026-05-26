@@ -43,9 +43,11 @@ function makeResult(overrides: Partial<EvalResult> = {}): EvalResult {
 describe("Leaderboard", () => {
   beforeEach(() => {
     vi.spyOn(api, "listIngestions").mockResolvedValue([]);
+    localStorage.clear();
   });
   afterEach(() => {
     vi.restoreAllMocks();
+    localStorage.clear();
   });
 
   it("renders an empty-state when there are no results", async () => {
@@ -213,5 +215,121 @@ describe("Leaderboard", () => {
     // styling, but the row carries a "judge bias" aria-label so
     // accessibility tools and tests find it.
     expect(screen.getByLabelText(/judge bias/i)).toBeInTheDocument();
+  });
+
+  // Slice 11: composite SCORE column + tunable weights panel.
+  it("renders SCORE as the leftmost data column", async () => {
+    vi.spyOn(api, "listResults").mockResolvedValue([makeResult({ id: 1 })]);
+    render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);
+    const table = await screen.findByRole("table");
+    const headers = within(table).getAllByRole("columnheader");
+    // SCORE is column 0; first approach column ("parser") is column 1.
+    expect(headers[0]).toHaveTextContent(/score/i);
+    expect(headers[1]).toHaveTextContent(/parser/i);
+  });
+
+  it("re-ranks rows when a weight slider is moved", async () => {
+    vi.spyOn(api, "listResults").mockResolvedValue([
+      // ``hi-recall`` has the best recall but the worst faithfulness;
+      // ``hi-faith`` is the inverse. Default weights favour the first.
+      makeResult({
+        id: 1,
+        retriever: "hi-recall",
+        recall_at_k: 1.0,
+        mrr: 0,
+        ndcg_at_k: 0,
+        faithfulness: 0,
+        answer_relevancy: 0,
+        citation_accuracy: 0,
+      }),
+      makeResult({
+        id: 2,
+        retriever: "hi-faith",
+        recall_at_k: 0,
+        mrr: 0,
+        ndcg_at_k: 0,
+        faithfulness: 1.0,
+        answer_relevancy: 0,
+        citation_accuracy: 0,
+      }),
+    ]);
+    render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);
+    await screen.findByRole("table");
+
+    function retrieverOrder() {
+      const table = screen.getByRole("table");
+      const rows = within(table).getAllByRole("row").slice(1);
+      return rows.map((r) => within(r).getByTestId("col-retriever").textContent);
+    }
+
+    // Default sort is SCORE desc — both rows have weight × value sums:
+    //   hi-recall: 0.15 × 1.0 = 0.15
+    //   hi-faith:  0.15 × 1.0 = 0.15
+    // So they tie. Push recall to 0 and faithfulness to 1.0 to break the
+    // tie in favour of hi-faith.
+    const recallSlider = screen.getByLabelText(/weight: recall@5/i);
+    fireEvent.change(recallSlider, { target: { value: "0" } });
+    const faithSlider = screen.getByLabelText(/weight: faithfulness/i);
+    fireEvent.change(faithSlider, { target: { value: "1" } });
+    await waitFor(() => {
+      expect(retrieverOrder()[0]).toBe("hi-faith");
+    });
+
+    // Now amplify recall and drop faith — the order should flip.
+    fireEvent.change(faithSlider, { target: { value: "0" } });
+    fireEvent.change(recallSlider, { target: { value: "1" } });
+    await waitFor(() => {
+      expect(retrieverOrder()[0]).toBe("hi-recall");
+    });
+  });
+
+  it("Reset button restores default weights", async () => {
+    vi.spyOn(api, "listResults").mockResolvedValue([makeResult({ id: 1 })]);
+    render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);
+    await screen.findByRole("table");
+
+    const recallSlider = screen.getByLabelText(/weight: recall@5/i) as HTMLInputElement;
+    fireEvent.change(recallSlider, { target: { value: "0.42" } });
+    expect(recallSlider.value).toBe("0.42");
+    fireEvent.click(screen.getByRole("button", { name: /reset weights/i }));
+    expect(recallSlider.value).toBe("0.15");
+  });
+
+  it("persists weights in localStorage per dataset", async () => {
+    vi.spyOn(api, "listResults").mockResolvedValue([makeResult({ id: 1 })]);
+    const { unmount } = render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);
+    await screen.findByRole("table");
+
+    const recallSlider = screen.getByLabelText(/weight: recall@5/i) as HTMLInputElement;
+    fireEvent.change(recallSlider, { target: { value: "0.33" } });
+
+    // Persisted under a dataset-scoped key.
+    const key = `benchrag.leaderboard.weights.${dataset.id}`;
+    const stored = JSON.parse(localStorage.getItem(key) ?? "{}");
+    expect(stored.recall_at_k).toBeCloseTo(0.33, 5);
+
+    unmount();
+
+    render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);
+    await screen.findByRole("table");
+    const recallSlider2 = screen.getByLabelText(/weight: recall@5/i) as HTMLInputElement;
+    expect(recallSlider2.value).toBe("0.33");
+  });
+
+  it("weights are scoped per dataset (a second dataset starts with defaults)", async () => {
+    vi.spyOn(api, "listResults").mockResolvedValue([makeResult({ id: 1 })]);
+    const { unmount } = render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);
+    await screen.findByRole("table");
+    fireEvent.change(screen.getByLabelText(/weight: recall@5/i), {
+      target: { value: "0.5" },
+    });
+    unmount();
+
+    const otherDataset = { ...dataset, id: 99 };
+    render(<Leaderboard dataset={otherDataset} onViewTrace={() => {}} />);
+    await screen.findByRole("table");
+    const recallSlider = screen.getByLabelText(/weight: recall@5/i) as HTMLInputElement;
+    // Other dataset still on defaults.
+    expect(recallSlider.value).toBe("0.15");
   });
 });
