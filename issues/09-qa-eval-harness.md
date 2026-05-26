@@ -1,7 +1,7 @@
 # 09 — QA eval harness + synthetic golden generator
 
-**Status:** needs-triage
-**Type:** HITL
+**Status:** in-progress
+**Type:** AFK
 
 ## What to build
 

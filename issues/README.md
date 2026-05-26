@@ -63,10 +63,10 @@ Parallel branches:
 - Once **09 + 14** are done: 17 opens.
 - Once all of 04, 05, 06, 07, 08, 09 are done: 12 opens.
 
-## HITL note
+## Code-review note
 
-Slices 01, 09, 14 carry a `Type: HITL` marker. All HITL design decisions for
-those slices have been resolved and baked into the ticket text, so an AFK
-agent *can* take them. The marker is informational — a reminder that these
-slices made architecturally load-bearing choices and code review should be
-extra careful.
+Slices 01, 09, 14 made architecturally load-bearing choices (golden schemas,
+metric math, judge-bias rules). They are now `Type: AFK` because all design
+decisions are baked into the ticket text, but human code review on their
+PRs should be extra careful — these contracts are expensive to change once
+goldens or `Result` rows exist on disk.

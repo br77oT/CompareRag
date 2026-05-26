@@ -1,7 +1,7 @@
 # 14 — Connections + Claims as benchmarked dimensions
 
 **Status:** needs-triage
-**Type:** HITL
+**Type:** AFK
 
 ## What to build
 
