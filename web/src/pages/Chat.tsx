@@ -8,6 +8,7 @@ import {
   type GeneratorEntry,
   type IngestionRun,
   type QueryResponse,
+  type RetrieveCompareResponse,
   type RetrieverName,
   type VectorStoreEntry,
 } from "@/lib/api";
@@ -36,6 +37,7 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
   const [vectorStore, setVectorStore] = useState<string>("");
   const [ingestions, setIngestions] = useState<IngestionRun[]>([]);
   const [answer, setAnswer] = useState<QueryResponse | null>(null);
+  const [compare, setCompare] = useState<RetrieveCompareResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [ingestStatus, setIngestStatus] = useState<string | null>(null);
@@ -156,6 +158,7 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
     setBusy(true);
     setError(null);
     setAnswer(null);
+    setCompare(null);
     try {
       setAnswer(
         await api.query(datasetId, question, retriever, {
@@ -164,6 +167,32 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
           embedder: embedder || undefined,
           vector_store: vectorStore || undefined,
         }),
+      );
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCompare() {
+    if (!question || datasetId === null) return;
+    setBusy(true);
+    setError(null);
+    setAnswer(null);
+    setCompare(null);
+    try {
+      setCompare(
+        await api.retrieveCompare(
+          datasetId,
+          question,
+          RETRIEVERS.map((r) => r.id),
+          {
+            chunker: chunker || undefined,
+            embedder: embedder || undefined,
+            vector_store: vectorStore || undefined,
+          },
+        ),
       );
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -381,9 +410,18 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
             onKeyDown={(e) => e.key === "Enter" && !busy && handleAsk()}
             aria-label="question"
           />
-          <Button onClick={handleAsk} disabled={busy || !question || datasetId === null}>
-            Ask
-          </Button>
+          <div className="flex gap-2">
+            <Button onClick={handleAsk} disabled={busy || !question || datasetId === null}>
+              Ask
+            </Button>
+            <Button
+              onClick={handleCompare}
+              disabled={busy || !question || datasetId === null}
+              className="bg-slate-100 text-slate-900 shadow-none hover:bg-slate-200"
+            >
+              Compare retrievers
+            </Button>
+          </div>
         </CardContent>
       </Card>
 
@@ -393,6 +431,72 @@ export function Chat({ onViewTrace }: ChatProps = {}) {
             <p className="text-sm text-red-600">{error}</p>
           </CardContent>
         </Card>
+      )}
+
+      {compare && (
+        <div
+          className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4"
+          aria-label="retriever comparison"
+        >
+          {compare.results.map((item) => {
+            const totalMs = item.stage_timings.reduce(
+              (acc, t) => acc + t.duration_ms,
+              0,
+            );
+            const label =
+              RETRIEVERS.find((r) => r.id === item.retriever)?.label ??
+              item.retriever;
+            return (
+              <Card key={item.retriever}>
+                <CardHeader>
+                  <CardTitle className="text-base">{label}</CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  {item.hits.length === 0 ? (
+                    <p className="text-xs text-slate-500">No hits.</p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {item.hits.map((h) => (
+                        <li
+                          key={h.chunk_id}
+                          className="rounded border border-slate-100 p-2 text-xs"
+                        >
+                          <div className="flex justify-between text-slate-500">
+                            <CitationChip chunk={h} />
+                            <span className="font-mono">
+                              {h.score.toFixed(3)}
+                            </span>
+                          </div>
+                          {(h.page !== null || h.heading_path.length > 0) && (
+                            <p className="mt-1 text-slate-500">
+                              {h.page !== null && `p${h.page}`}
+                              {h.page !== null && h.heading_path.length > 0 && " · "}
+                              {h.heading_path.join(" › ")}
+                            </p>
+                          )}
+                          <p className="mt-1 line-clamp-3">{h.text}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="flex items-center justify-between border-t border-slate-100 pt-2 text-xs text-slate-500">
+                    <span>{totalMs} ms</span>
+                    {onViewTrace && (
+                      <button
+                        type="button"
+                        onClick={() => onViewTrace(item.trace_id)}
+                        className="font-semibold text-blue-600 underline"
+                        aria-label={`view trace for ${label}`}
+                      >
+                        View trace →
+                      </button>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })}
+        </div>
       )}
 
       {answer && (

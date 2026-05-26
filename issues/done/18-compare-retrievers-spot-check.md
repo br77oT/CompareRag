@@ -1,6 +1,6 @@
 # 18 — Compare retrievers: ad-hoc spot-check in Chat
 
-**Status:** in-progress
+**Status:** done
 **Type:** AFK
 
 ## What to build
@@ -81,18 +81,18 @@ Decisions.
 
 ## Acceptance criteria
 
-- [ ] `POST /datasets/:id/retrieve_compare` returns one `RetrievalResult`
+- [x] `POST /datasets/:id/retrieve_compare` returns one `RetrievalResult`
       per requested retriever, with hits + stage_timings + trace_id
-- [ ] Cross-encoder is loaded at most once per request even when
+- [x] Cross-encoder is loaded at most once per request even when
       `hybrid_rerank` is in the list
-- [ ] Each retrieval call writes a `Trace` row (no generation fields)
-- [ ] Chat page "Compare retrievers" button renders a 4-column result grid
+- [x] Each retrieval call writes a `Trace` row (no generation fields)
+- [x] Chat page "Compare retrievers" button renders a 4-column result grid
       with chunk_id, score, heading, snippet, citation chip, retrieval time
-- [ ] Each column links to its trace via the existing Trace page
-- [ ] Grid is responsive: 4 cols (lg) → 2×2 (md) → stacked (sm)
-- [ ] Disabled when no dataset is selected or no ingestion is chosen
-- [ ] Smoke test at the FastAPI layer covers the new endpoint
-- [ ] Frontend test for the Compare button + grid rendering with a stubbed
+- [x] Each column links to its trace via the existing Trace page
+- [x] Grid is responsive: 4 cols (lg) → 2×2 (md) → stacked (sm)
+- [x] Disabled when no dataset is selected or no ingestion is chosen
+- [x] Smoke test at the FastAPI layer covers the new endpoint
+- [x] Frontend test for the Compare button + grid rendering with a stubbed
       response
 
 ## Blocked by

@@ -33,6 +33,24 @@ export type QueryResponse = {
   generator: string;
 };
 
+// Slice 18: spot-check compare across retrievers.
+export type RetrieveStageTiming = {
+  stage_name: string;
+  duration_ms: number;
+};
+
+export type RetrieveCompareItem = {
+  retriever: RetrieverName;
+  hits: RetrievedChunk[];
+  stage_timings: RetrieveStageTiming[];
+  trace_id: number;
+};
+
+export type RetrieveCompareResponse = {
+  question: string;
+  results: RetrieveCompareItem[];
+};
+
 export type TraceStage = {
   stage_name: string;
   started_at: number;
@@ -185,6 +203,24 @@ export const api = {
       method: "POST",
       jsonBody: { question, retriever, ...opts },
     }),
+  retrieveCompare: (
+    datasetId: number,
+    question: string,
+    retrievers: RetrieverName[],
+    opts: {
+      chunker?: string;
+      embedder?: string;
+      parser?: string;
+      vector_store?: string;
+    } = {},
+  ) =>
+    request<RetrieveCompareResponse>(
+      `/datasets/${datasetId}/retrieve_compare`,
+      {
+        method: "POST",
+        jsonBody: { question, retrievers, ...opts },
+      },
+    ),
   getTrace: (id: number) => request<Trace>(`/traces/${id}`),
   listGenerators: () => request<GeneratorEntry[]>("/generators"),
   listEmbedders: () => request<EmbedderEntry[]>("/embedders"),

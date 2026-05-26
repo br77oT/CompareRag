@@ -1029,3 +1029,162 @@ def test_query_routes_through_vector_store_axis(db, monkeypatch, tmp_path):
     # ingested collection.
     pine = upserted.for_store("pinecone")
     assert ingest_resp["collection"] in pine.upserted
+
+
+# ----------------------------------------- slice 18: retrieve_compare spot-check
+
+
+def test_retrieve_compare_returns_one_result_per_requested_retriever(
+    db, monkeypatch, tmp_path
+):
+    """Slice 18: POST /datasets/:id/retrieve_compare returns one entry per
+    retriever in the request, each carrying hits + stage_timings + trace_id."""
+    pdf = tmp_path / "fake.pdf"
+    pdf.write_text("stub")
+
+    dense_hits = [
+        {"chunk_id": "c_d", "text": "dense hit", "score": 0.9,
+         "heading_path": ["A"], "page": 1, "doc_id": "d1", "bbox": [1.0, 2.0, 3.0, 4.0]},
+    ]
+    sparse_hits = [
+        {"chunk_id": "c_s", "text": "sparse hit", "score": 4.0,
+         "heading_path": ["B"], "page": 2},
+    ]
+    _install_pipeline_fakes(monkeypatch, retrieved_hits=dense_hits, sparse_hits=sparse_hits)
+
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+    client.post(f"/datasets/{ds_id}/ingest", json={"path": str(pdf)})
+
+    r = client.post(
+        f"/datasets/{ds_id}/retrieve_compare",
+        json={"question": "what?", "retrievers": ["dense", "bm25", "hybrid"]},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["question"] == "what?"
+    assert [item["retriever"] for item in body["results"]] == ["dense", "bm25", "hybrid"]
+
+    dense_item = body["results"][0]
+    assert dense_item["hits"][0]["chunk_id"] == "c_d"
+    # Slice 16 fields propagate through.
+    assert dense_item["hits"][0]["doc_id"] == "d1"
+    assert dense_item["hits"][0]["bbox"] == [1.0, 2.0, 3.0, 4.0]
+    # Per-column stage timings come straight from the retriever sub-stages.
+    assert any(t["stage_name"] == "embed_query" for t in dense_item["stage_timings"])
+    assert isinstance(dense_item["trace_id"], int) and dense_item["trace_id"] > 0
+
+    bm25_item = body["results"][1]
+    assert bm25_item["hits"][0]["chunk_id"] == "c_s"
+    assert any(t["stage_name"] == "sparse_search" for t in bm25_item["stage_timings"])
+
+    # Each retriever writes its own Trace row (no shared trace_id).
+    trace_ids = [item["trace_id"] for item in body["results"]]
+    assert len(set(trace_ids)) == len(trace_ids)
+
+
+def test_retrieve_compare_writes_traces_with_no_generation_fields(
+    db, monkeypatch, tmp_path
+):
+    """Slice 18: a retrieval-only Trace has empty prompt/answer/generator."""
+    pdf = tmp_path / "fake.pdf"
+    pdf.write_text("stub")
+    hits = [
+        {"chunk_id": "c_1", "text": "hello", "score": 0.5, "heading_path": [], "page": 1}
+    ]
+    _install_pipeline_fakes(monkeypatch, hits)
+
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+    client.post(f"/datasets/{ds_id}/ingest", json={"path": str(pdf)})
+
+    r = client.post(
+        f"/datasets/{ds_id}/retrieve_compare",
+        json={"question": "q?", "retrievers": ["dense"]},
+    )
+    assert r.status_code == 200, r.text
+    trace_id = r.json()["results"][0]["trace_id"]
+
+    trace = client.get(f"/traces/{trace_id}").json()
+    assert trace["retriever"] == "dense"
+    assert trace["prompt"] == ""
+    assert trace["answer"] == ""
+    assert trace["generator"] == ""
+    assert trace["prompt_tokens"] == 0
+    assert trace["completion_tokens"] == 0
+    # Retrieval results were still recorded on the Trace.
+    assert trace["retrieval_results"][0]["chunk_id"] == "c_1"
+    # Sub-stage timings (embed_query, dense_search) are promoted onto Trace.stages.
+    stage_names = [s["stage_name"] for s in trace["stages"]]
+    assert "embed_query" in stage_names
+    assert "dense_search" in stage_names
+    assert "generate" not in stage_names
+
+
+def test_retrieve_compare_loads_cross_encoder_at_most_once(
+    db, monkeypatch, tmp_path
+):
+    """Slice 18: hybrid_rerank's cross-encoder is loaded once per request
+    even if the same retriever shows up multiple times. Single-load is
+    important since the model is hundreds of MB; the API contract is
+    "at most once per request"."""
+    pdf = tmp_path / "fake.pdf"
+    pdf.write_text("stub")
+    hits = [
+        {"chunk_id": "c_1", "text": "hello", "score": 0.9, "heading_path": [], "page": 1},
+        {"chunk_id": "c_2", "text": "world", "score": 0.8, "heading_path": [], "page": 1},
+    ]
+    _install_pipeline_fakes(monkeypatch, hits, sparse_hits=hits)
+
+    class CountingReranker:
+        def predict(self, pairs):
+            return [1.0 for _ in pairs]
+
+    call_count = {"n": 0}
+
+    def counting_factory():
+        call_count["n"] += 1
+        return CountingReranker()
+
+    # Patch the default cross-encoder factory the endpoint reaches for.
+    monkeypatch.setattr(ingest_query, "default_bge_reranker_factory", counting_factory)
+
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+    client.post(f"/datasets/{ds_id}/ingest", json={"path": str(pdf)})
+
+    r = client.post(
+        f"/datasets/{ds_id}/retrieve_compare",
+        json={
+            "question": "q?",
+            # hybrid_rerank twice in the same request — the factory
+            # should still only be invoked once.
+            "retrievers": ["hybrid_rerank", "hybrid_rerank"],
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert call_count["n"] == 1
+
+
+def test_retrieve_compare_unknown_dataset_returns_404(db):
+    client = TestClient(create_app())
+    r = client.post(
+        "/datasets/9999/retrieve_compare",
+        json={"question": "q?", "retrievers": ["dense"]},
+    )
+    assert r.status_code == 404
+
+
+def test_retrieve_compare_empty_retrievers_returns_400(db, monkeypatch, tmp_path):
+    _install_pipeline_fakes(monkeypatch, retrieved_hits=[])
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+    r = client.post(
+        f"/datasets/{ds_id}/retrieve_compare",
+        json={"question": "q?", "retrievers": []},
+    )
+    assert r.status_code == 400, r.text

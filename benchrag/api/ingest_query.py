@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import functools
 import time
-from typing import Literal
+from typing import Callable, Literal
 
 import tiktoken
 from fastapi import APIRouter, HTTPException
@@ -60,7 +60,7 @@ from benchrag.retrieval import (
     RetrievalResult,
     Retriever,
 )
-from benchrag.retrieval.rerank import default_bge_reranker_factory
+from benchrag.retrieval.rerank import _Reranker, default_bge_reranker_factory
 from benchrag.settings import settings
 from benchrag.store.db import connect
 from benchrag.traces.service import save_trace
@@ -254,11 +254,16 @@ def _build_retriever(
     collection: str,
     embedder: Embedder,
     store: VectorStore,
+    *,
+    reranker_factory: Callable[[], _Reranker] = default_bge_reranker_factory,
 ) -> Retriever:
     """Construct a Retriever instance for ``name`` against ``collection``.
 
     The cross-encoder used by ``hybrid_rerank`` is *not* loaded here; the
     factory is passed in and only invoked on the first ``retrieve`` call.
+    ``reranker_factory`` lets the caller share a single cross-encoder
+    across several ``hybrid_rerank`` invocations (slice 18's
+    retrieve_compare endpoint does this).
     """
     encoder = _sparse_encoder()
     dense = DenseRetriever(embedder=embedder, store=store, collection=collection)
@@ -273,7 +278,7 @@ def _build_retriever(
     if name == "hybrid_rerank":
         return HybridRerankRetriever(
             hybrid=hybrid,
-            model_factory=default_bge_reranker_factory,
+            model_factory=reranker_factory,
             candidate_k=20,
         )
     raise HTTPException(status_code=400, detail=f"unknown retriever: {name}")
@@ -660,6 +665,159 @@ class IngestionRunOut(BaseModel):
     timings: dict[str, float]
     chunks_ingested: int
     created_at: float
+
+
+class RetrieveCompareRequest(BaseModel):
+    """Body for the slice-18 retrieve_compare endpoint.
+
+    ``retrievers`` selects which ``RetrieverName`` variants to fan the
+    same question out to. The four built-ins are the natural default,
+    but the caller can pass a subset to skip the heavy ``hybrid_rerank``
+    column when iterating quickly.
+    """
+
+    question: str
+    retrievers: list[RetrieverName] = Field(
+        default_factory=lambda: ["dense", "bm25", "hybrid", "hybrid_rerank"]
+    )
+    parser: str | None = None
+    chunker: str | None = None
+    embedder: str | None = None
+    vector_store: str | None = None
+
+
+class StageTimingOut(BaseModel):
+    stage_name: str
+    duration_ms: int
+
+
+class RetrieveCompareItem(BaseModel):
+    retriever: RetrieverName
+    hits: list[RetrievedChunk]
+    stage_timings: list[StageTimingOut]
+    trace_id: int
+
+
+class RetrieveCompareResponse(BaseModel):
+    question: str
+    results: list[RetrieveCompareItem]
+
+
+@router.post(
+    "/{dataset_id}/retrieve_compare", response_model=RetrieveCompareResponse
+)
+def retrieve_compare(
+    dataset_id: int, req: RetrieveCompareRequest
+) -> RetrieveCompareResponse:
+    """Run ``req.question`` against each requested retriever in sequence.
+
+    Each retriever's hits + per-sub-stage timings land on a dedicated
+    Trace row (with empty generation fields, since this endpoint is
+    retrieval-only by design). The cross-encoder used by
+    ``hybrid_rerank`` is shared across all invocations in one request via
+    a closure-cached factory — loading it once is the difference between
+    "~500ms" and "4× ~500ms" of warm-up per spot-check.
+    """
+    _require_dataset(dataset_id)
+    if not req.retrievers:
+        raise HTTPException(status_code=400, detail="retrievers must be non-empty")
+
+    config_req = QueryRequest(
+        question=req.question,
+        parser=req.parser,
+        chunker=req.chunker,
+        embedder=req.embedder,
+        vector_store=req.vector_store,
+    )
+    parser, chunker_id, embedder_id, vector_store_id = _resolve_query_config(
+        dataset_id, config_req
+    )
+    collection = collection_name_for_config(
+        dataset_id=dataset_id,
+        parser=parser,
+        chunker_id=chunker_id,
+        embedder_id=embedder_id,
+        vector_store_id=vector_store_id,
+    )
+
+    try:
+        embedder = _embedder_for_id(embedder_id)
+    except (ValueError, EmbeddingError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        store = _vector_store_for_id(vector_store_id)
+    except VectorStoreError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    cached_reranker: dict[str, _Reranker | None] = {"model": None}
+
+    def shared_reranker_factory() -> _Reranker:
+        if cached_reranker["model"] is None:
+            cached_reranker["model"] = default_bge_reranker_factory()
+        return cached_reranker["model"]
+
+    items: list[RetrieveCompareItem] = []
+    for name in req.retrievers:
+        retriever = _build_retriever(
+            name,
+            collection,
+            embedder,
+            store,
+            reranker_factory=shared_reranker_factory,
+        )
+        result: RetrievalResult = retriever.retrieve(
+            req.question, k=settings.retrieval_top_k
+        )
+        hits_dump = [h.model_dump() for h in result.hits]
+        stages = [
+            {
+                "stage_name": t.stage_name,
+                "started_at": 0.0,
+                "duration_ms": t.duration_ms,
+            }
+            for t in result.timings
+        ]
+        trace = save_trace(
+            connect(),
+            dataset_id=dataset_id,
+            stages=stages,
+            retrieval_results=hits_dump,
+            prompt="",
+            prompt_tokens=0,
+            completion_tokens=0,
+            answer="",
+            retriever=result.retriever,
+            generator="",
+            cost_usd=0.0,
+            prices_as_of=default_price_table().dated_as_of,
+        )
+        items.append(
+            RetrieveCompareItem(
+                retriever=name,
+                hits=[
+                    RetrievedChunk(
+                        chunk_id=h.get("chunk_id", ""),
+                        text=h.get("text", ""),
+                        score=h["score"],
+                        heading_path=h.get("heading_path") or [],
+                        page=h.get("page"),
+                        doc_id=h.get("doc_id"),
+                        bbox=h.get("bbox"),
+                    )
+                    for h in hits_dump
+                ],
+                stage_timings=[
+                    StageTimingOut(
+                        stage_name=t.stage_name, duration_ms=t.duration_ms
+                    )
+                    for t in result.timings
+                ],
+                trace_id=trace.id,
+            )
+        )
+
+    return RetrieveCompareResponse(question=req.question, results=items)
 
 
 @router.get("/{dataset_id}/ingestions", response_model=list[IngestionRunOut])

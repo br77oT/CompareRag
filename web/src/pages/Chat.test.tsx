@@ -559,6 +559,135 @@ describe("Chat page", () => {
     expect(onViewTrace).toHaveBeenCalledWith(99);
   });
 
+  it("Compare retrievers renders a column per retriever with hits, retrieval time, and a trace link", async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    globalThis.fetch = vi.fn().mockImplementation(async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      if (url === "/api/datasets") {
+        return {
+          ok: true,
+          json: async () => [{ id: 7, name: "ds-7", corpus_path: "/p", created_at: 1 }],
+        };
+      }
+      if (url === "/api/generators") return { ok: true, json: async () => [] };
+      if (url === "/api/embedders") return { ok: true, json: async () => [] };
+      if (url === "/api/chunkers") return { ok: true, json: async () => [] };
+      if (url === "/api/vector_stores") return { ok: true, json: async () => [] };
+      if (url.match(/\/api\/datasets\/\d+\/ingestions$/))
+        return { ok: true, json: async () => [] };
+      if (url === "/api/datasets/7/retrieve_compare") {
+        return {
+          ok: true,
+          json: async () => ({
+            question: "what?",
+            results: [
+              {
+                retriever: "dense",
+                hits: [
+                  {
+                    chunk_id: "c_d1",
+                    text: "dense snippet",
+                    score: 0.91,
+                    heading_path: ["Intro"],
+                    page: 1,
+                    doc_id: null,
+                    bbox: null,
+                  },
+                ],
+                stage_timings: [
+                  { stage_name: "embed_query", duration_ms: 5 },
+                  { stage_name: "dense_search", duration_ms: 7 },
+                ],
+                trace_id: 101,
+              },
+              {
+                retriever: "bm25",
+                hits: [
+                  {
+                    chunk_id: "c_b1",
+                    text: "bm25 snippet",
+                    score: 3.4,
+                    heading_path: [],
+                    page: 2,
+                    doc_id: null,
+                    bbox: null,
+                  },
+                ],
+                stage_timings: [
+                  { stage_name: "encode_sparse", duration_ms: 1 },
+                  { stage_name: "sparse_search", duration_ms: 4 },
+                ],
+                trace_id: 102,
+              },
+              {
+                retriever: "hybrid",
+                hits: [],
+                stage_timings: [{ stage_name: "fuse", duration_ms: 2 }],
+                trace_id: 103,
+              },
+              {
+                retriever: "hybrid_rerank",
+                hits: [],
+                stage_timings: [{ stage_name: "rerank", duration_ms: 9 }],
+                trace_id: 104,
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    }) as unknown as typeof fetch;
+
+    const onViewTrace = vi.fn();
+    render(<Chat onViewTrace={onViewTrace} />);
+    await screen.findByDisplayValue("ds-7");
+    fireEvent.change(screen.getByLabelText(/question/i), { target: { value: "what?" } });
+    fireEvent.click(screen.getByRole("button", { name: /compare retrievers/i }));
+
+    // One column per retriever, each headered by its label.
+    await screen.findByRole("heading", { name: /^dense$/i });
+    expect(screen.getByRole("heading", { name: /^bm25$/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /hybrid \(rrf\)/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /hybrid \+ rerank/i })).toBeInTheDocument();
+
+    // Hit citations + snippet text appear in the right columns.
+    expect(screen.getByText("c_d1")).toBeInTheDocument();
+    expect(screen.getByText(/dense snippet/i)).toBeInTheDocument();
+    expect(screen.getByText("c_b1")).toBeInTheDocument();
+
+    // Per-column retrieval time is the sum of stage_timings (dense: 5+7=12ms).
+    expect(screen.getByText(/12 ms/i)).toBeInTheDocument();
+
+    // "View trace" link forwards to onViewTrace with the column's trace_id.
+    const traceLinks = screen.getAllByRole("button", { name: /view trace/i });
+    expect(traceLinks).toHaveLength(4);
+    fireEvent.click(traceLinks[0]);
+    expect(onViewTrace).toHaveBeenCalledWith(101);
+
+    // The compare request body carried all four retrievers and the question.
+    const compareCall = calls.find((c) => c.url.endsWith("/retrieve_compare"))!;
+    const body = JSON.parse(compareCall.init.body as string);
+    expect(body.question).toBe("what?");
+    expect(body.retrievers).toEqual(["dense", "bm25", "hybrid", "hybrid_rerank"]);
+  });
+
+  it("Compare retrievers button is disabled with no dataset and no question", async () => {
+    mockFetch((url) => {
+      if (url === "/api/datasets") return [];
+      if (url === "/api/generators") return [];
+      if (url === "/api/embedders") return [];
+      if (url === "/api/chunkers") return [];
+      if (url === "/api/vector_stores") return [];
+      if (url.match(/\/api\/datasets\/\d+\/ingestions$/)) return [];
+      return [];
+    });
+    render(<Chat />);
+    await screen.findByText(/no datasets yet/i);
+    expect(
+      screen.getByRole("button", { name: /compare retrievers/i }),
+    ).toBeDisabled();
+  });
+
   it("surfaces API errors", async () => {
     let firstCall = true;
     globalThis.fetch = vi.fn().mockImplementation(async (url: string) => {
