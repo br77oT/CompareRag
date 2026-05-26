@@ -42,6 +42,7 @@ class EvalResultRow:
     total_cost_usd: float
     judge_model: str
     judge_bias_flag: bool
+    sample_trace_id: int | None
     created_at: float
 
 
@@ -58,6 +59,7 @@ def save_eval_result(
     scores: EvalScores,
     judge_bias_flag: bool,
     dimension: str = "qa",
+    sample_trace_id: int | None = None,
 ) -> EvalResultRow:
     """Persist one :class:`EvalScores` aggregate as an ``EvalResultRow``."""
     now = time.time()
@@ -70,8 +72,9 @@ def save_eval_result(
                 sample_count, recall_at_k, mrr, ndcg_at_k,
                 faithfulness, answer_relevancy, citation_accuracy,
                 stage_p50_ms, stage_p95_ms,
-                total_cost_usd, judge_model, judge_bias_flag, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                total_cost_usd, judge_model, judge_bias_flag,
+                sample_trace_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 dataset_id,
@@ -94,6 +97,7 @@ def save_eval_result(
                 scores.total_cost_usd,
                 scores.judge_model,
                 1 if judge_bias_flag else 0,
+                sample_trace_id,
                 now,
             ),
         )
@@ -113,7 +117,8 @@ def list_results(
         " sample_count, recall_at_k, mrr, ndcg_at_k,"
         " faithfulness, answer_relevancy, citation_accuracy,"
         " stage_p50_ms, stage_p95_ms,"
-        " total_cost_usd, judge_model, judge_bias_flag, created_at"
+        " total_cost_usd, judge_model, judge_bias_flag,"
+        " sample_trace_id, created_at"
         " FROM eval_results WHERE dataset_id = ?"
     )
     params: tuple = (dataset_id,)
@@ -132,7 +137,8 @@ def _row_from_id(conn: sqlite3.Connection, row_id: int) -> EvalResultRow:
         " sample_count, recall_at_k, mrr, ndcg_at_k,"
         " faithfulness, answer_relevancy, citation_accuracy,"
         " stage_p50_ms, stage_p95_ms,"
-        " total_cost_usd, judge_model, judge_bias_flag, created_at"
+        " total_cost_usd, judge_model, judge_bias_flag,"
+        " sample_trace_id, created_at"
         " FROM eval_results WHERE id = ?",
         (row_id,),
     ).fetchone()
@@ -162,5 +168,6 @@ def _row_to_model(row: sqlite3.Row) -> EvalResultRow:
         total_cost_usd=row["total_cost_usd"],
         judge_model=row["judge_model"],
         judge_bias_flag=bool(row["judge_bias_flag"]),
+        sample_trace_id=row["sample_trace_id"],
         created_at=row["created_at"],
     )

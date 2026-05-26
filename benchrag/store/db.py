@@ -171,6 +171,17 @@ MIGRATIONS: list[tuple[str, str]] = [
             ON eval_results(dataset_id);
         """,
     ),
+    (
+        "0011_eval_results_add_sample_trace_id",
+        # Slice 10: one representative Trace per eval row so the
+        # leaderboard's "click row" navigates the operator into a real
+        # query trace from that approach. Nullable so rows written by
+        # slice 09 (which didn't pass an id) keep working — the
+        # leaderboard hides the link for those.
+        """
+        ALTER TABLE eval_results ADD COLUMN sample_trace_id INTEGER REFERENCES traces(id) ON DELETE SET NULL;
+        """,
+    ),
 ]
 
 

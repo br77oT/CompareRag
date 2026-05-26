@@ -1,6 +1,6 @@
 # 10 — Leaderboard with sortable columns
 
-**Status:** in-progress
+**Status:** done
 **Type:** AFK
 
 ## What to build
@@ -30,11 +30,11 @@ Decisions.
 
 ## Acceptance criteria
 
-- [ ] Leaderboard renders all Results for a selected dataset
-- [ ] All columns are sortable
-- [ ] Per-stage latency columns show p50 and p95
-- [ ] Clicking a row navigates to a Trace from that approach
-- [ ] Empty state ("no results yet, run an eval") is handled
+- [x] Leaderboard renders all Results for a selected dataset
+- [x] All columns are sortable
+- [x] Per-stage latency columns show p50 and p95
+- [x] Clicking a row navigates to a Trace from that approach
+- [x] Empty state ("no results yet, run an eval") is handled
 
 ## Blocked by
 

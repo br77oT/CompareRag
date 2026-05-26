@@ -3,15 +3,23 @@ import { Chat } from "./pages/Chat";
 import { Datasets } from "./pages/Datasets";
 import { Goldens } from "./pages/Goldens";
 import { Ingest } from "./pages/Ingest";
+import { Leaderboard } from "./pages/Leaderboard";
 import { Trace } from "./pages/Trace";
 import { api, type Dataset, type IngestionRun } from "@/lib/api";
 
-type ViewKind = "datasets" | "ingest" | "goldens" | "chat" | "trace";
+type ViewKind =
+  | "datasets"
+  | "ingest"
+  | "goldens"
+  | "leaderboard"
+  | "chat"
+  | "trace";
 
 type View =
   | { kind: "datasets" }
   | { kind: "ingest" }
   | { kind: "goldens" }
+  | { kind: "leaderboard" }
   | { kind: "chat" }
   | { kind: "trace"; traceId: number };
 
@@ -147,6 +155,15 @@ export function App() {
         {view.kind === "goldens" && selectedDataset && (
           <Goldens dataset={selectedDataset} />
         )}
+        {view.kind === "leaderboard" && selectedDataset && (
+          <Leaderboard
+            dataset={selectedDataset}
+            onViewTrace={(traceId) => {
+              setLastTraceId(traceId);
+              setView({ kind: "trace", traceId });
+            }}
+          />
+        )}
         {view.kind === "chat" && selectedDataset && (
           <Chat
             dataset={selectedDataset}
@@ -173,6 +190,8 @@ function pageTitle(view: View): string {
       return "Ingest";
     case "goldens":
       return "Goldens";
+    case "leaderboard":
+      return "Leaderboard";
     case "chat":
       return "Chat";
     case "trace":
@@ -242,6 +261,12 @@ function Rail({
             active={current === "goldens"}
             disabled={!datasetScopedEnabled}
             onClick={() => onNavigate("goldens")}
+          />
+          <RailItem
+            label="Leaderboard"
+            active={current === "leaderboard"}
+            disabled={!datasetScopedEnabled}
+            onClick={() => onNavigate("leaderboard")}
           />
           <RailItem
             label="Chat"

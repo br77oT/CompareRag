@@ -98,6 +98,61 @@ def test_judge_bias_flag_is_persisted():
     assert row.judge_bias_flag is True
 
 
+def test_sample_trace_id_round_trips_when_provided():
+    """Slice 10: ``sample_trace_id`` links a Result row back to one
+    representative Trace from the eval run so the leaderboard can
+    navigate "click row → trace from this approach"."""
+    conn = _conn()
+    ds_id = _ds_id(conn)
+    # Insert a trace row first so the FK has a target.
+    conn.execute(
+        "INSERT INTO traces(dataset_id, stages, retrieval_results, prompt,"
+        " prompt_tokens, completion_tokens, answer, created_at)"
+        " VALUES (?, '[]', '[]', 'p', 0, 0, 'a', 0)",
+        (ds_id,),
+    )
+    trace_id = conn.execute("SELECT last_insert_rowid() AS i").fetchone()["i"]
+
+    saved = save_eval_result(
+        conn,
+        dataset_id=ds_id,
+        parser="p",
+        chunker="c",
+        embedder="e",
+        retriever="dense",
+        generator="g",
+        vector_store="local_qdrant",
+        scores=_scores(),
+        judge_bias_flag=False,
+        sample_trace_id=trace_id,
+    )
+    assert saved.sample_trace_id == trace_id
+    [row] = list_results(conn, ds_id)
+    assert row.sample_trace_id == trace_id
+
+
+def test_sample_trace_id_defaults_to_none():
+    """Pre-slice-10 rows + callers that don't pass an id should still
+    work — ``sample_trace_id`` is nullable so the leaderboard simply
+    hides the link for those rows."""
+    conn = _conn()
+    ds_id = _ds_id(conn)
+    save_eval_result(
+        conn,
+        dataset_id=ds_id,
+        parser="p",
+        chunker="c",
+        embedder="e",
+        retriever="dense",
+        generator="g",
+        vector_store="local_qdrant",
+        scores=_scores(),
+        judge_bias_flag=False,
+    )
+    [row] = list_results(conn, ds_id)
+    assert row.sample_trace_id is None
+
+
 def test_list_results_filters_by_dataset():
     conn = _conn()
     ds_a = _ds_id(conn)

@@ -114,6 +114,7 @@ class EvalRunResponse(BaseModel):
     total_cost_usd: float
     judge_model: str
     judge_bias_flag: bool
+    sample_trace_id: int | None
     created_at: float
 
 
@@ -172,6 +173,7 @@ def run_eval(dataset_id: int, req: EvalRunRequest) -> EvalRunResponse:
 
     table = default_price_table()
     samples: list[EvalSample] = []
+    sample_trace_id: int | None = None
 
     for golden in goldens:
         retriever = ingest_query._build_retriever(
@@ -223,7 +225,7 @@ def run_eval(dataset_id: int, req: EvalRunRequest) -> EvalRunResponse:
             input_tokens=gen_out["prompt_tokens"],
             output_tokens=gen_out["completion_tokens"],
         )
-        save_trace(
+        trace = save_trace(
             connect(),
             dataset_id=dataset_id,
             stages=[
@@ -244,6 +246,12 @@ def run_eval(dataset_id: int, req: EvalRunRequest) -> EvalRunResponse:
             cost_usd=cost,
             prices_as_of=table.dated_as_of,
         )
+        if sample_trace_id is None:
+            # Pin the first golden's trace as the representative one
+            # so slice 10's leaderboard "click row → trace" lands on
+            # a stable, reproducible sample (rather than the last one,
+            # which would shift as goldens are appended).
+            sample_trace_id = trace.id
 
         samples.append(
             EvalSample(
@@ -275,6 +283,7 @@ def run_eval(dataset_id: int, req: EvalRunRequest) -> EvalRunResponse:
         vector_store=vector_store_id,
         scores=scores,
         judge_bias_flag=judge_bias_flag,
+        sample_trace_id=sample_trace_id,
     )
     return _to_response(row)
 

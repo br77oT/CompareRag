@@ -180,6 +180,15 @@ def test_run_eval_returns_metrics_and_persists_row(db, monkeypatch, tmp_path):
     assert len(rows) == 1
     assert rows[0]["id"] == body["id"]
 
+    # Slice 10: the run persisted a sample trace id so the leaderboard
+    # can navigate "click row → trace from this approach". The trace
+    # itself was written by the eval loop, so GET /traces/:id must
+    # return it.
+    assert body["sample_trace_id"] is not None
+    tr = client.get(f"/traces/{body['sample_trace_id']}")
+    assert tr.status_code == 200, tr.text
+    assert tr.json()["dataset_id"] == ds_id
+
 
 def test_run_eval_404_when_no_goldens(db, monkeypatch, tmp_path):
     ds_id = _make_dataset(db, name="ds-empty")

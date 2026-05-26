@@ -34,6 +34,7 @@ function fakeResult(overrides: Partial<Record<string, unknown>> = {}) {
     total_cost_usd: 0.05,
     judge_model: "ollama:qwen2.5:14b-instruct",
     judge_bias_flag: true,
+    sample_trace_id: null,
     created_at: 0,
     ...overrides,
   };

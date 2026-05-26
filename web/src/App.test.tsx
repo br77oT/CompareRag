@@ -56,8 +56,27 @@ describe("App rail + global dataset selection", () => {
     );
     expect(rail().getByRole("button", { name: /^ingest$/i })).toBeDisabled();
     expect(rail().getByRole("button", { name: /^goldens$/i })).toBeDisabled();
+    expect(rail().getByRole("button", { name: /^leaderboard$/i })).toBeDisabled();
     expect(rail().getByRole("button", { name: /^chat$/i })).toBeDisabled();
     expect(rail().getByRole("button", { name: /^trace$/i })).toBeDisabled();
+  });
+
+  it("navigates to Leaderboard when the rail item is clicked", async () => {
+    window.localStorage.setItem("benchrag.dataset.selected", "7");
+    mockFetch((url) => {
+      if (url === "/api/datasets") return [dataset];
+      if (url.match(/\/api\/datasets\/\d+\/ingestions$/)) return [doneRun];
+      if (url.match(/\/api\/datasets\/\d+\/results$/)) return [];
+      return [];
+    });
+    render(<App />);
+    const item = await waitFor(() => {
+      const btn = rail().getByRole("button", { name: /^leaderboard$/i });
+      expect(btn).not.toBeDisabled();
+      return btn;
+    });
+    fireEvent.click(item);
+    await screen.findByRole("heading", { level: 1, name: /^leaderboard$/i });
   });
 
   it("selecting a dataset with no ingestions navigates to Ingest, persists, and shows the chip", async () => {

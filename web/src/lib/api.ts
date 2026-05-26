@@ -161,6 +161,10 @@ export type EvalResult = {
   total_cost_usd: number;
   judge_model: string;
   judge_bias_flag: boolean;
+  // Slice 10: one representative trace_id from the eval run so the
+  // leaderboard can navigate "click row → trace from this approach".
+  // ``null`` for rows persisted before slice 10's migration.
+  sample_trace_id: number | null;
   created_at: number;
 };
 
