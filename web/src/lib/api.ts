@@ -138,6 +138,32 @@ export type Dataset = {
   embedder: string;
 };
 
+// Slice 09: one row per (dataset, approach, dimension="qa") eval.
+export type EvalResult = {
+  id: number;
+  dataset_id: number;
+  dimension: string;
+  parser: string;
+  chunker: string;
+  embedder: string;
+  retriever: string;
+  generator: string;
+  vector_store: string;
+  sample_count: number;
+  recall_at_k: number;
+  mrr: number;
+  ndcg_at_k: number;
+  faithfulness: number;
+  answer_relevancy: number;
+  citation_accuracy: number;
+  stage_p50_ms: Record<string, number>;
+  stage_p95_ms: Record<string, number>;
+  total_cost_usd: number;
+  judge_model: string;
+  judge_bias_flag: boolean;
+  created_at: number;
+};
+
 async function request<T>(
   path: string,
   init: RequestInit & { jsonBody?: unknown } = {},
@@ -221,6 +247,26 @@ export const api = {
         jsonBody: { question, retrievers, ...opts },
       },
     ),
+  // Slice 09: run the QA eval for one approach against the dataset's
+  // golden set. Returns the resulting EvalResult row (also persisted).
+  runEval: (
+    datasetId: number,
+    body: {
+      retriever: RetrieverName;
+      chunker?: string;
+      embedder?: string;
+      parser?: string;
+      vector_store?: string;
+      generator?: string;
+      judge?: string;
+    },
+  ) =>
+    request<EvalResult>(`/datasets/${datasetId}/evals/run`, {
+      method: "POST",
+      jsonBody: body,
+    }),
+  listResults: (datasetId: number) =>
+    request<EvalResult[]>(`/datasets/${datasetId}/results`),
   getTrace: (id: number) => request<Trace>(`/traces/${id}`),
   listGenerators: () => request<GeneratorEntry[]>("/generators"),
   listEmbedders: () => request<EmbedderEntry[]>("/embedders"),

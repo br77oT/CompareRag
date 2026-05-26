@@ -1,6 +1,6 @@
 # 09 — QA eval harness + synthetic golden generator
 
-**Status:** in-progress
+**Status:** done
 **Type:** AFK
 
 ## What to build
@@ -90,17 +90,17 @@ Decisions.
 
 ## Acceptance criteria
 
-- [ ] Synthetic QA generator produces a runnable `qa.json` from a corpus,
+- [x] Synthetic QA generator produces a runnable `qa.json` from a corpus,
       following the documented schema
-- [ ] Eval harness computes recall@k, MRR, nDCG correctly on fixture inputs
+- [x] Eval harness computes recall@k, MRR, nDCG correctly on fixture inputs
       (unit-tested)
-- [ ] Custom faithfulness / answer_relevancy / citation_accuracy implementations
+- [x] Custom faithfulness / answer_relevancy / citation_accuracy implementations
       work end-to-end against the local Ollama judge
-- [ ] `Result` row captures per-metric scores, the judge model used,
+- [x] `Result` row captures per-metric scores, the judge model used,
       per-stage p50/p95 timing, and total cost
-- [ ] Leaderboard rendering flags judge/generator family collisions in slice
+- [x] Leaderboard rendering flags judge/generator family collisions in slice
       10 — for this slice it is enough that the `Result` records both
-- [ ] A single approach can be evaluated end-to-end against a dataset via the
+- [x] A single approach can be evaluated end-to-end against a dataset via the
       React form
 
 ## Blocked by

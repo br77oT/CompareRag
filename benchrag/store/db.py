@@ -134,6 +134,43 @@ MIGRATIONS: list[tuple[str, str]] = [
         );
         """,
     ),
+    (
+        "0010_eval_results",
+        # Slice 09: one row per (dataset, approach, dimension) eval run.
+        # The leaderboard (slice 10) reads this table; ``dimension`` is
+        # "qa" today and gets "connection" / "claim" added in slice 14.
+        # ``stage_p50_ms`` / ``stage_p95_ms`` are JSON blobs keyed by
+        # stage name so the leaderboard can split out per-stage latency
+        # without a separate row-per-stage table.
+        """
+        CREATE TABLE IF NOT EXISTS eval_results (
+            id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+            dataset_id          INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+            dimension           TEXT NOT NULL,
+            parser              TEXT NOT NULL,
+            chunker             TEXT NOT NULL,
+            embedder            TEXT NOT NULL,
+            retriever           TEXT NOT NULL,
+            generator           TEXT NOT NULL,
+            vector_store        TEXT NOT NULL,
+            sample_count        INTEGER NOT NULL,
+            recall_at_k         REAL NOT NULL,
+            mrr                 REAL NOT NULL,
+            ndcg_at_k           REAL NOT NULL,
+            faithfulness        REAL NOT NULL,
+            answer_relevancy    REAL NOT NULL,
+            citation_accuracy   REAL NOT NULL,
+            stage_p50_ms        TEXT NOT NULL DEFAULT '{}',
+            stage_p95_ms        TEXT NOT NULL DEFAULT '{}',
+            total_cost_usd      REAL NOT NULL DEFAULT 0,
+            judge_model         TEXT NOT NULL DEFAULT '',
+            judge_bias_flag     INTEGER NOT NULL DEFAULT 0,
+            created_at          REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_eval_results_dataset_id
+            ON eval_results(dataset_id);
+        """,
+    ),
 ]
 
 
