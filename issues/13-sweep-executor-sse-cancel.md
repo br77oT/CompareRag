@@ -1,6 +1,6 @@
 # 13 — Sweep executor + SSE live updates + cancel
 
-**Status:** needs-triage
+**Status:** in-progress
 **Type:** AFK
 
 ## What to build
