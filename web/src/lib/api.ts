@@ -166,6 +166,44 @@ export type EvalResult = {
   // ``null`` for rows persisted before slice 10's migration.
   sample_trace_id: number | null;
   created_at: number;
+  // Slice 14: non-QA dimensions on the same row. ``null`` when the
+  // dimension wasn't evaluated; a float in ``[0, 1]`` otherwise.
+  connection_score?: number | null;
+  claim_score?: number | null;
+};
+
+// Slice 14: Chat-mode "Connect" / "Claim" structured outputs.
+export type ConnectionEvidence = { chunk_id: string; quote: string };
+
+export type ConnectionLink = {
+  claim: string;
+  evidence: ConnectionEvidence[];
+  confidence: number;
+};
+
+export type ConnectionReport = {
+  idea_a: string;
+  idea_b: string;
+  links: ConnectionLink[];
+  no_connection_found: boolean;
+};
+
+export type ClaimEvidenceLabel = "support" | "refute" | "neutral";
+
+export type ClaimEvidenceItem = {
+  chunk_id: string;
+  quote: string;
+  label: ClaimEvidenceLabel;
+};
+
+export type ClaimStance = "supported" | "refuted" | "mixed" | "no_evidence";
+
+export type ClaimVerdict = {
+  claim: string;
+  stance: ClaimStance;
+  confidence: number;
+  evidence: ClaimEvidenceItem[];
+  rationale: string;
 };
 
 // Slice 12: a sweep is a cross-product of axes against a dataset.
@@ -406,6 +444,42 @@ export const api = {
     }),
   listResults: (datasetId: number) =>
     request<EvalResult[]>(`/datasets/${datasetId}/results`),
+  // Slice 14: Chat-mode Connect / Claim endpoints. The eval-side
+  // ``/evals/connect`` + ``/evals/claim`` flow piggybacks on the
+  // existing ``runEval`` shape.
+  connect: (
+    datasetId: number,
+    idea_a: string,
+    idea_b: string,
+    opts: {
+      retriever?: RetrieverName;
+      generator?: string;
+      chunker?: string;
+      embedder?: string;
+      parser?: string;
+      vector_store?: string;
+    } = {},
+  ) =>
+    request<ConnectionReport>(`/datasets/${datasetId}/connect`, {
+      method: "POST",
+      jsonBody: { idea_a, idea_b, ...opts },
+    }),
+  claim: (
+    datasetId: number,
+    claim: string,
+    opts: {
+      retriever?: RetrieverName;
+      generator?: string;
+      chunker?: string;
+      embedder?: string;
+      parser?: string;
+      vector_store?: string;
+    } = {},
+  ) =>
+    request<ClaimVerdict>(`/datasets/${datasetId}/claim`, {
+      method: "POST",
+      jsonBody: { claim, ...opts },
+    }),
   // Slice 12: sweep planner + confirm-and-run.
   planSweep: (datasetId: number, axes: SweepAxes) =>
     request<SweepPlan>(`/datasets/${datasetId}/sweeps/plan`, {

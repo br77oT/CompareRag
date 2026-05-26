@@ -411,4 +411,110 @@ describe("Chat page", () => {
       expect(screen.getByText(/no documents ingested yet/i)).toBeInTheDocument(),
     );
   });
+
+  it("renders the Ask/Connect/Claim mode toggle", async () => {
+    mockFetch((url) => {
+      if (url === "/api/generators") return [];
+      if (url.match(/\/api\/datasets\/\d+\/ingestions$/)) return [doneRun];
+      return [];
+    });
+    render(<Chat dataset={dataset} />);
+    await screen.findByLabelText(/ingestion/i);
+    expect(screen.getByRole("tab", { name: /mode: ask/i })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /mode: connect/i })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /mode: claim/i })).toBeInTheDocument();
+  });
+
+  it("Connect mode posts to /datasets/:id/connect and renders the report", async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementation(async (url: string, init: RequestInit) => {
+        calls.push({ url, init });
+        if (url === "/api/generators") return { ok: true, json: async () => [] };
+        if (url.match(/\/api\/datasets\/\d+\/ingestions$/))
+          return { ok: true, json: async () => [doneRun] };
+        if (url === "/api/datasets/7/connect") {
+          return {
+            ok: true,
+            json: async () => ({
+              idea_a: "attention",
+              idea_b: "memory",
+              links: [
+                {
+                  claim: "Flash attention reorders ops to reduce peak memory.",
+                  confidence: 0.82,
+                  evidence: [
+                    { chunk_id: "c_42", quote: "reorder ops" },
+                  ],
+                },
+              ],
+              no_connection_found: false,
+            }),
+          };
+        }
+        return { ok: true, json: async () => ({}) };
+      }) as unknown as typeof fetch;
+
+    render(<Chat dataset={dataset} />);
+    await screen.findByLabelText(/ingestion/i);
+    fireEvent.click(screen.getByRole("tab", { name: /mode: connect/i }));
+    fireEvent.change(screen.getByLabelText(/idea a/i), { target: { value: "attention" } });
+    fireEvent.change(screen.getByLabelText(/idea b/i), { target: { value: "memory" } });
+    fireEvent.click(screen.getByRole("button", { name: /find connections/i }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/Flash attention reorders/)).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/c_42/)).toBeInTheDocument();
+    const connectCall = calls.find((c) => c.url.endsWith("/connect"))!;
+    const body = JSON.parse(connectCall.init.body as string);
+    expect(body.idea_a).toBe("attention");
+    expect(body.idea_b).toBe("memory");
+    expect(body.chunker).toBe(doneRun.chunker);
+  });
+
+  it("Claim mode posts to /datasets/:id/claim and renders the verdict", async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementation(async (url: string, init: RequestInit) => {
+        calls.push({ url, init });
+        if (url === "/api/generators") return { ok: true, json: async () => [] };
+        if (url.match(/\/api\/datasets\/\d+\/ingestions$/))
+          return { ok: true, json: async () => [doneRun] };
+        if (url === "/api/datasets/7/claim") {
+          return {
+            ok: true,
+            json: async () => ({
+              claim: "X is true",
+              stance: "refuted",
+              confidence: 0.7,
+              rationale: "see chapter 12",
+              evidence: [
+                { chunk_id: "c_99", quote: "counter-evidence", label: "refute" },
+              ],
+            }),
+          };
+        }
+        return { ok: true, json: async () => ({}) };
+      }) as unknown as typeof fetch;
+
+    render(<Chat dataset={dataset} />);
+    await screen.findByLabelText(/ingestion/i);
+    fireEvent.click(screen.getByRole("tab", { name: /mode: claim/i }));
+    fireEvent.change(screen.getByLabelText(/^claim$/i), {
+      target: { value: "X is true" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /adjudicate/i }));
+
+    await waitFor(() =>
+      expect(screen.getByLabelText(/stance: refuted/i)).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/see chapter 12/)).toBeInTheDocument();
+    expect(screen.getByText("c_99")).toBeInTheDocument();
+    const claimCall = calls.find((c) => c.url.endsWith("/claim"))!;
+    const body = JSON.parse(claimCall.init.body as string);
+    expect(body.claim).toBe("X is true");
+  });
 });

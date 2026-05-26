@@ -127,8 +127,8 @@ export function Leaderboard({ dataset, onViewTrace }: Props) {
         faithfulness: r.faithfulness,
         answer_relevancy: r.answer_relevancy,
         citation_accuracy: r.citation_accuracy,
-        connection_score: null,
-        claim_score: null,
+        connection_score: r.connection_score ?? null,
+        claim_score: r.claim_score ?? null,
         stage_p50_ms: r.stage_p50_ms ?? {},
         total_cost_usd: r.total_cost_usd,
         sample_count: r.sample_count,
@@ -330,6 +330,9 @@ const METRIC_COLUMNS: { key: SortKey; label: string }[] = [
   { key: "faithfulness", label: "faithfulness" },
   { key: "answer_relevancy", label: "answer relevancy" },
   { key: "citation_accuracy", label: "citation accuracy" },
+  // Slice 14: non-QA dimensions. Rendered as "n/a" when null.
+  { key: "connection_score", label: "connection" },
+  { key: "claim_score", label: "claim" },
 ];
 
 function Th({
@@ -495,6 +498,12 @@ function LeaderRow({
       </td>
       <td className="px-2 py-1 text-right font-mono">
         {row.citation_accuracy.toFixed(3)}
+      </td>
+      <td className="px-2 py-1 text-right font-mono" data-testid="col-connection_score">
+        {row.connection_score == null ? "n/a" : row.connection_score.toFixed(3)}
+      </td>
+      <td className="px-2 py-1 text-right font-mono" data-testid="col-claim_score">
+        {row.claim_score == null ? "n/a" : row.claim_score.toFixed(3)}
       </td>
       <td className="px-2 py-1 text-right font-mono">
         {row.ingest_total_ms === null ? "—" : Math.round(row.ingest_total_ms)}

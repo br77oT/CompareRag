@@ -316,6 +316,26 @@ describe("Leaderboard", () => {
     expect(recallSlider2.value).toBe("0.33");
   });
 
+  it("renders connection and claim columns with real values when present and 'n/a' otherwise", async () => {
+    vi.spyOn(api, "listResults").mockResolvedValue([
+      makeResult({ id: 1, connection_score: 0.65, claim_score: 0.42 }),
+      makeResult({ id: 2, connection_score: null, claim_score: null }),
+    ]);
+    render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);
+    await screen.findByRole("table");
+    expect(
+      screen.getByRole("columnheader", { name: /^connection$/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("columnheader", { name: /^claim$/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("0.650")).toBeInTheDocument();
+    expect(screen.getByText("0.420")).toBeInTheDocument();
+    const naCells = screen.getAllByText("n/a");
+    // Each null-column produces an "n/a" cell on the second row -> 2 total.
+    expect(naCells.length).toBeGreaterThanOrEqual(2);
+  });
+
   it("weights are scoped per dataset (a second dataset starts with defaults)", async () => {
     vi.spyOn(api, "listResults").mockResolvedValue([makeResult({ id: 1 })]);
     const { unmount } = render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);

@@ -116,6 +116,10 @@ class EvalRunResponse(BaseModel):
     judge_bias_flag: bool
     sample_trace_id: int | None
     created_at: float
+    # Slice 14: non-QA dimensions. ``None`` when the dimension wasn't
+    # evaluated; a float in ``[0, 1]`` otherwise.
+    connection_score: float | None = None
+    claim_score: float | None = None
 
 
 def _to_response(row: EvalResultRow) -> EvalRunResponse:

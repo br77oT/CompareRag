@@ -247,6 +247,20 @@ MIGRATIONS: list[tuple[str, str]] = [
         ALTER TABLE sweeps      ADD COLUMN completed_at    REAL;
         """,
     ),
+    (
+        "0015_eval_results_dimensions",
+        # Slice 14: ``connection_score`` and ``claim_score`` ride on the
+        # same ``eval_results`` row as the QA metrics so the leaderboard
+        # can render the slice-11 composite SCORE against all three
+        # dimensions without joining a second table. Nullable so QA-only
+        # rows that predate this column keep working — the React score
+        # lib already collapses ``null`` to 0 with no relative-ranking
+        # change (every row gets the same hit).
+        """
+        ALTER TABLE eval_results ADD COLUMN connection_score REAL;
+        ALTER TABLE eval_results ADD COLUMN claim_score      REAL;
+        """,
+    ),
 ]
 
 

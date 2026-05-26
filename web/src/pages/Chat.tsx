@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import {
   api,
   RETRIEVERS,
+  type ClaimVerdict,
+  type ConnectionReport,
   type Dataset,
   type GeneratorEntry,
   type IngestionRun,
@@ -20,19 +22,29 @@ type ChatProps = {
   onGotoIngest?: () => void;
 };
 
+type Mode = "ask" | "connect" | "claim";
+
+const MODES: { id: Mode; label: string }[] = [
+  { id: "ask", label: "Ask" },
+  { id: "connect", label: "Connect" },
+  { id: "claim", label: "Claim" },
+];
+
 export function Chat({ dataset, onViewTrace, onGotoIngest }: ChatProps) {
+  const [mode, setMode] = useState<Mode>("ask");
   const [question, setQuestion] = useState("");
+  const [ideaA, setIdeaA] = useState("");
+  const [ideaB, setIdeaB] = useState("");
+  const [claimText, setClaimText] = useState("");
   const [retriever, setRetriever] = useState<RetrieverName>("dense");
   const [generators, setGenerators] = useState<GeneratorEntry[]>([]);
   const [generator, setGenerator] = useState<string>("");
   const [ingestions, setIngestions] = useState<IngestionRun[]>([]);
-  // Slice 19: the operator picks an existing done IngestionRun instead of
-  // re-specifying (chunker, embedder, vector_store) at query time. The
-  // dropdown stores the run id; chunker/embedder/vector_store are
-  // derived from it when /query is called.
   const [ingestionId, setIngestionId] = useState<number | null>(null);
   const [answer, setAnswer] = useState<QueryResponse | null>(null);
   const [compare, setCompare] = useState<RetrieveCompareResponse | null>(null);
+  const [connection, setConnection] = useState<ConnectionReport | null>(null);
+  const [verdict, setVerdict] = useState<ClaimVerdict | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -64,8 +76,6 @@ export function Chat({ dataset, onViewTrace, onGotoIngest }: ChatProps) {
       try {
         const rs = await api.listIngestions(dataset.id);
         setIngestions(rs);
-        // Default to the most recent done ingestion (highest id wins —
-        // list_runs_for_dataset orders by id).
         const done = rs.filter((r) => r.status === "done");
         if (done.length > 0) setIngestionId(done[done.length - 1].id);
         else setIngestionId(null);
@@ -85,12 +95,18 @@ export function Chat({ dataset, onViewTrace, onGotoIngest }: ChatProps) {
     };
   }, [selectedIngestion]);
 
+  function clearOutputs() {
+    setAnswer(null);
+    setCompare(null);
+    setConnection(null);
+    setVerdict(null);
+  }
+
   async function handleAsk() {
     if (!question || !selectedIngestion) return;
     setBusy(true);
     setError(null);
-    setAnswer(null);
-    setCompare(null);
+    clearOutputs();
     try {
       setAnswer(
         await api.query(dataset.id, question, retriever, {
@@ -109,8 +125,7 @@ export function Chat({ dataset, onViewTrace, onGotoIngest }: ChatProps) {
     if (!question || !selectedIngestion) return;
     setBusy(true);
     setError(null);
-    setAnswer(null);
-    setCompare(null);
+    clearOutputs();
     try {
       setCompare(
         await api.retrieveCompare(
@@ -127,7 +142,49 @@ export function Chat({ dataset, onViewTrace, onGotoIngest }: ChatProps) {
     }
   }
 
+  async function handleConnect() {
+    if (!ideaA || !ideaB || !selectedIngestion) return;
+    setBusy(true);
+    setError(null);
+    clearOutputs();
+    try {
+      setConnection(
+        await api.connect(dataset.id, ideaA, ideaB, {
+          retriever,
+          generator: generator || undefined,
+          ...ingestOpts,
+        }),
+      );
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleClaim() {
+    if (!claimText || !selectedIngestion) return;
+    setBusy(true);
+    setError(null);
+    clearOutputs();
+    try {
+      setVerdict(
+        await api.claim(dataset.id, claimText, {
+          retriever,
+          generator: generator || undefined,
+          ...ingestOpts,
+        }),
+      );
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const askDisabled = busy || !question || !selectedIngestion;
+  const connectDisabled = busy || !ideaA || !ideaB || !selectedIngestion;
+  const claimDisabled = busy || !claimText || !selectedIngestion;
 
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-6">
@@ -136,9 +193,17 @@ export function Chat({ dataset, onViewTrace, onGotoIngest }: ChatProps) {
         Dataset: <span className="font-mono">{dataset.name}</span>
       </p>
 
+      <ModeTabs mode={mode} onChange={(m) => { setMode(m); clearOutputs(); }} />
+
       <Card>
         <CardHeader>
-          <CardTitle>Ask a question</CardTitle>
+          <CardTitle>
+            {mode === "ask"
+              ? "Ask a question"
+              : mode === "connect"
+                ? "Connect two ideas"
+                : "Adjudicate a claim"}
+          </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
           {doneIngestions.length === 0 ? (
@@ -235,26 +300,68 @@ export function Chat({ dataset, onViewTrace, onGotoIngest }: ChatProps) {
               </select>
             </div>
           </div>
-          <Input
-            placeholder="What does the document say about …?"
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && !askDisabled && handleAsk()}
-            aria-label="question"
-            disabled={doneIngestions.length === 0}
-          />
-          <div className="flex gap-2">
-            <Button onClick={handleAsk} disabled={askDisabled}>
-              Ask
-            </Button>
-            <Button
-              onClick={handleCompare}
-              disabled={askDisabled}
-              className="bg-slate-100 text-slate-900 shadow-none hover:bg-slate-200"
-            >
-              Compare retrievers
-            </Button>
-          </div>
+
+          {mode === "ask" && (
+            <>
+              <Input
+                placeholder="What does the document say about …?"
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && !askDisabled && handleAsk()}
+                aria-label="question"
+                disabled={doneIngestions.length === 0}
+              />
+              <div className="flex gap-2">
+                <Button onClick={handleAsk} disabled={askDisabled}>
+                  Ask
+                </Button>
+                <Button
+                  onClick={handleCompare}
+                  disabled={askDisabled}
+                  className="bg-slate-100 text-slate-900 shadow-none hover:bg-slate-200"
+                >
+                  Compare retrievers
+                </Button>
+              </div>
+            </>
+          )}
+
+          {mode === "connect" && (
+            <>
+              <Input
+                placeholder="Idea A"
+                value={ideaA}
+                onChange={(e) => setIdeaA(e.target.value)}
+                aria-label="idea a"
+                disabled={doneIngestions.length === 0}
+              />
+              <Input
+                placeholder="Idea B"
+                value={ideaB}
+                onChange={(e) => setIdeaB(e.target.value)}
+                aria-label="idea b"
+                disabled={doneIngestions.length === 0}
+              />
+              <Button onClick={handleConnect} disabled={connectDisabled}>
+                Find connections
+              </Button>
+            </>
+          )}
+
+          {mode === "claim" && (
+            <>
+              <Input
+                placeholder="State a claim, e.g. 'Transformers always outperform LSTMs.'"
+                value={claimText}
+                onChange={(e) => setClaimText(e.target.value)}
+                aria-label="claim"
+                disabled={doneIngestions.length === 0}
+              />
+              <Button onClick={handleClaim} disabled={claimDisabled}>
+                Adjudicate
+              </Button>
+            </>
+          )}
         </CardContent>
       </Card>
 
@@ -368,6 +475,127 @@ export function Chat({ dataset, onViewTrace, onGotoIngest }: ChatProps) {
           </CardContent>
         </Card>
       )}
+
+      {connection && <ConnectionPanel report={connection} />}
+      {verdict && <ClaimPanel verdict={verdict} />}
     </div>
+  );
+}
+
+function ModeTabs({ mode, onChange }: { mode: Mode; onChange: (m: Mode) => void }) {
+  return (
+    <div role="tablist" aria-label="mode" className="inline-flex rounded-md border border-slate-200 bg-white p-1">
+      {MODES.map((m) => (
+        <button
+          key={m.id}
+          type="button"
+          role="tab"
+          aria-selected={mode === m.id}
+          aria-label={`mode: ${m.label}`}
+          onClick={() => onChange(m.id)}
+          className={`px-3 py-1 text-sm font-medium rounded ${
+            mode === m.id
+              ? "bg-blue-100 text-blue-900"
+              : "text-slate-600 hover:bg-slate-100"
+          }`}
+        >
+          {m.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function ConnectionPanel({ report }: { report: ConnectionReport }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Connections</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-xs text-slate-500">
+          <span className="font-mono">{report.idea_a}</span> ⟷{" "}
+          <span className="font-mono">{report.idea_b}</span>
+        </p>
+        {report.no_connection_found || report.links.length === 0 ? (
+          <p className="text-sm text-slate-600">No connection found.</p>
+        ) : (
+          <ul className="space-y-3">
+            {report.links.map((link, i) => (
+              <li key={i} className="rounded border border-slate-100 p-3 text-sm">
+                <div className="flex items-center justify-between">
+                  <p>{link.claim}</p>
+                  <span className="ml-3 shrink-0 font-mono text-xs text-slate-500">
+                    conf {link.confidence.toFixed(2)}
+                  </span>
+                </div>
+                {link.evidence.length > 0 && (
+                  <ul className="mt-2 space-y-1 text-xs text-slate-600">
+                    {link.evidence.map((e, j) => (
+                      <li key={j}>
+                        <span className="font-mono text-slate-500">[{e.chunk_id}]</span>{" "}
+                        {e.quote}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function ClaimPanel({ verdict }: { verdict: ClaimVerdict }) {
+  const stanceClass: Record<string, string> = {
+    supported: "bg-green-100 text-green-800",
+    refuted: "bg-red-100 text-red-800",
+    mixed: "bg-amber-100 text-amber-800",
+    no_evidence: "bg-slate-100 text-slate-700",
+  };
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-3">
+          <span>Verdict</span>
+          <span
+            aria-label={`stance: ${verdict.stance}`}
+            className={`rounded-full px-2 py-0.5 text-xs font-semibold ${stanceClass[verdict.stance] ?? ""}`}
+          >
+            {verdict.stance}
+          </span>
+          <span className="font-mono text-xs text-slate-500">
+            conf {verdict.confidence.toFixed(2)}
+          </span>
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {verdict.rationale && (
+          <p className="text-sm text-slate-700">{verdict.rationale}</p>
+        )}
+        {verdict.evidence.length > 0 && (
+          <table className="w-full text-xs" aria-label="claim evidence">
+            <thead className="text-slate-500">
+              <tr>
+                <th className="text-left font-semibold">chunk</th>
+                <th className="text-left font-semibold">label</th>
+                <th className="text-left font-semibold">quote</th>
+              </tr>
+            </thead>
+            <tbody>
+              {verdict.evidence.map((e, i) => (
+                <tr key={i} className="border-t border-slate-100">
+                  <td className="py-1 font-mono">{e.chunk_id}</td>
+                  <td className="py-1">{e.label}</td>
+                  <td className="py-1">{e.quote}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </CardContent>
+    </Card>
   );
 }

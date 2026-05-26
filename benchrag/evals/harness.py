@@ -65,6 +65,11 @@ class EvalScores:
     stage_p95_ms: dict[str, float]
     total_cost_usd: float
     judge_model: str
+    # Slice 14: optional non-QA dimensions. ``None`` when an eval run
+    # didn't evaluate that dimension (the slice-09 QA-only path leaves
+    # both as None); a float in ``[0, 1]`` otherwise.
+    connection_score: float | None = None
+    claim_score: float | None = None
 
 
 def score_samples(samples: list[EvalSample], *, judge: Generator, k: int) -> EvalScores:
@@ -87,6 +92,8 @@ def score_samples(samples: list[EvalSample], *, judge: Generator, k: int) -> Eva
             stage_p95_ms={},
             total_cost_usd=0.0,
             judge_model=getattr(judge, "generator_id", ""),
+            connection_score=None,
+            claim_score=None,
         )
 
     predicted_lists = [

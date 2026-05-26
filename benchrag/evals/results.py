@@ -44,6 +44,10 @@ class EvalResultRow:
     judge_bias_flag: bool
     sample_trace_id: int | None
     created_at: float
+    # Slice 14: optional non-QA dimensions on the same row. ``None``
+    # for legacy rows or QA-only runs; a float in ``[0, 1]`` otherwise.
+    connection_score: float | None = None
+    claim_score: float | None = None
 
 
 def save_eval_result(
@@ -73,8 +77,9 @@ def save_eval_result(
                 faithfulness, answer_relevancy, citation_accuracy,
                 stage_p50_ms, stage_p95_ms,
                 total_cost_usd, judge_model, judge_bias_flag,
-                sample_trace_id, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                sample_trace_id, created_at,
+                connection_score, claim_score
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 dataset_id,
@@ -99,6 +104,8 @@ def save_eval_result(
                 1 if judge_bias_flag else 0,
                 sample_trace_id,
                 now,
+                scores.connection_score,
+                scores.claim_score,
             ),
         )
     return _row_from_id(conn, cur.lastrowid)
@@ -118,7 +125,8 @@ def list_results(
         " faithfulness, answer_relevancy, citation_accuracy,"
         " stage_p50_ms, stage_p95_ms,"
         " total_cost_usd, judge_model, judge_bias_flag,"
-        " sample_trace_id, created_at"
+        " sample_trace_id, created_at,"
+        " connection_score, claim_score"
         " FROM eval_results WHERE dataset_id = ?"
     )
     params: tuple = (dataset_id,)
@@ -138,7 +146,8 @@ def _row_from_id(conn: sqlite3.Connection, row_id: int) -> EvalResultRow:
         " faithfulness, answer_relevancy, citation_accuracy,"
         " stage_p50_ms, stage_p95_ms,"
         " total_cost_usd, judge_model, judge_bias_flag,"
-        " sample_trace_id, created_at"
+        " sample_trace_id, created_at,"
+        " connection_score, claim_score"
         " FROM eval_results WHERE id = ?",
         (row_id,),
     ).fetchone()
@@ -170,4 +179,6 @@ def _row_to_model(row: sqlite3.Row) -> EvalResultRow:
         judge_bias_flag=bool(row["judge_bias_flag"]),
         sample_trace_id=row["sample_trace_id"],
         created_at=row["created_at"],
+        connection_score=row["connection_score"],
+        claim_score=row["claim_score"],
     )

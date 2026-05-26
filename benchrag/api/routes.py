@@ -6,6 +6,7 @@ from fastapi import APIRouter
 
 from benchrag.api.chunkers import router as chunkers_router
 from benchrag.api.datasets import router as datasets_router
+from benchrag.api.dimensions import router as dimensions_router
 from benchrag.api.embedders import router as embedders_router
 from benchrag.api.evals import router as evals_router
 from benchrag.api.generators import router as generators_router
@@ -25,4 +26,5 @@ api_router.include_router(chunkers_router, tags=["chunkers"])
 api_router.include_router(vector_stores_router, tags=["vector_stores"])
 api_router.include_router(pdf_regions_router, tags=["pdf_regions"])
 api_router.include_router(evals_router, tags=["evals"])
+api_router.include_router(dimensions_router, tags=["dimensions"])
 api_router.include_router(sweeps_router, tags=["sweeps"])

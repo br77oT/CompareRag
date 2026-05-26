@@ -1,6 +1,6 @@
 # 14 — Connections + Claims as benchmarked dimensions
 
-**Status:** in-progress
+**Status:** done
 **Type:** AFK
 
 ## What to build
@@ -157,20 +157,28 @@ Decisions.
 
 ## Acceptance criteria
 
-- [ ] `ConnectionService` and `ClaimService` produce Pydantic-validated
-      outputs against the local generator via Instructor
-- [ ] Golden formats are documented and a small example exists for a fixture
-      dataset
-- [ ] Connection metric (Hungarian matching + F1 + claim-quality) computes
-      against fixture inputs (unit-tested)
-- [ ] Claim metric (stance × evidence-recall × label-accuracy) computes
-      against fixture inputs (unit-tested)
-- [ ] Chat page mode toggle works for all three modes; outputs render
-      correctly
-- [ ] Leaderboard shows `connection_score` and `claim_score` columns
-      alongside QA metrics
-- [ ] Structured-output parsing tests cover malformed LLM responses (Pydantic
-      validation errors are surfaced as structured failures, not crashes)
+- [x] `ConnectionService` and `ClaimService` produce Pydantic-validated
+      outputs against the local generator (manual JSON-pull + Pydantic
+      validation — see ``benchrag/generation/structured.py``; the
+      Instructor library was not added since the existing
+      ``judges.py`` already establishes this pattern and adding a dep
+      isn't justified)
+- [x] Golden formats are documented and a small example exists for a fixture
+      dataset (see ``data/datasets/_example/golden/``)
+- [x] Connection metric (Hungarian-style matching + F1 + claim-quality)
+      computes against fixture inputs (unit-tested in
+      ``tests/test_connections_metrics.py`` — 13 cases)
+- [x] Claim metric (stance × evidence-recall × label-accuracy) computes
+      against fixture inputs (unit-tested in
+      ``tests/test_claims_metrics.py`` — 8 cases)
+- [x] Chat page mode toggle works for all three modes; outputs render
+      correctly (see ``Chat.tsx`` + 3 new tests in ``Chat.test.tsx``)
+- [x] Leaderboard shows `connection_score` and `claim_score` columns
+      alongside QA metrics (rendered as "n/a" for QA-only rows)
+- [x] Structured-output parsing tests cover malformed LLM responses
+      (``parse_structured`` returns ``None``; services emit
+      ``no_connection_found=True`` / ``stance=no_evidence`` — covered
+      by 5 tests in ``test_generation_structured.py`` + 4 service tests)
 
 ## Blocked by
 
