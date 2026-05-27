@@ -22,6 +22,7 @@ import argparse
 import random
 import sys
 from pathlib import Path
+from typing import Callable
 
 from benchrag.evals.golden import GoldenQA, GoldenQARepository, default_golden_root
 from benchrag.generation.base import Generator
@@ -44,6 +45,7 @@ def generate_synthetic_qa(
     generator: Generator,
     n: int,
     rng: random.Random | None = None,
+    on_progress: Callable[[int, int, GoldenQA], None] | None = None,
 ) -> list[GoldenQA]:
     """Sample ``n`` chunks and ask the generator for one question per chunk.
 
@@ -51,6 +53,10 @@ def generate_synthetic_qa(
     every chunk gets one question (and no more). ``rng`` is injectable
     so tests get deterministic sampling without monkeypatching the
     global ``random`` state.
+
+    ``on_progress(index, total, entry)`` fires after each entry is built
+    so the synthesize-all orchestrator (slice 23) can stream per-item
+    events to the UI without owning the inner loop.
     """
     if rng is None:
         rng = random.Random()
@@ -70,17 +76,18 @@ def generate_synthetic_qa(
         ]
         resp = generator.chat(messages)
         question = (resp.answer or "").strip()
-        entries.append(
-            GoldenQA(
-                id=f"qa-{i + 1:04d}",
-                question=question,
-                answer_texts=[chunk.text],
-                answer_chunk_ids=[chunk.chunk_id],
-                difficulty="easy",
-                tags=["synthetic"],
-                source="synthetic",
-            )
+        entry = GoldenQA(
+            id=f"qa-{i + 1:04d}",
+            question=question,
+            answer_texts=[chunk.text],
+            answer_chunk_ids=[chunk.chunk_id],
+            difficulty="easy",
+            tags=["synthetic"],
+            source="synthetic",
         )
+        entries.append(entry)
+        if on_progress is not None:
+            on_progress(i + 1, k, entry)
     return entries
 
 

@@ -610,6 +610,19 @@ export const api = {
       method: "PUT",
       jsonBody: entries,
     }),
+  // Slice 23: one-click bootstrap of QA + connections + claims. Returns
+  // a job id the page hands to EventSource to stream progress.
+  synthesizeAllGoldens: (
+    datasetId: number,
+    n: number,
+    opts: { seed?: number } = {},
+  ) =>
+    request<{ job_id: string }>(
+      `/datasets/${datasetId}/goldens/synthesize-all`,
+      { method: "POST", jsonBody: { n, ...opts } },
+    ),
+  synthEventsUrl: (datasetId: number, jobId: string) =>
+    `/api/datasets/${datasetId}/goldens/synthesize-all/${jobId}/events`,
   getTrace: (id: number) => request<Trace>(`/traces/${id}`),
   listGenerators: () => request<GeneratorEntry[]>("/generators"),
   listEmbedders: () => request<EmbedderEntry[]>("/embedders"),

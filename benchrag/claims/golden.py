@@ -70,3 +70,8 @@ class GoldenClaimRepository:
                 ensure_ascii=False,
             )
         )
+
+    def append(self, dataset_name: str, entries: list[GoldenClaim]) -> None:
+        existing = self.load(dataset_name)
+        existing.extend(entries)
+        self.save(dataset_name, existing)

@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import {
   api,
   RETRIEVERS,
@@ -18,9 +25,12 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageHeader } from "@/components/PageHeader";
+import { Term } from "@/components/Term";
 
 type Props = {
   dataset: Dataset;
+  onGotoIngest: () => void;
 };
 
 type Tab = "qa" | "connections" | "claims" | "run";
@@ -31,6 +41,15 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "claims", label: "Claims" },
   { id: "run", label: "Run eval" },
 ];
+
+const TAB_CAPTIONS: Record<Tab, string> = {
+  qa: "Question + which chunks answer it. Used by Run eval and the Leaderboard (recall@k, faithfulness).",
+  connections:
+    "Two ideas + the chunks that link them. Used by Connect-mode evals in sweeps.",
+  claims:
+    "A claim + which chunks support / refute / give no evidence. Used by Claim-mode evals in sweeps.",
+  run: "Score a retriever/generator combo against the QA goldens above.",
+};
 
 const DIFFICULTIES: GoldenQADifficulty[] = ["easy", "medium", "hard"];
 const SOURCES: GoldenQASource[] = ["synthetic", "curated"];
@@ -47,23 +66,469 @@ const EVIDENCE_LABELS: ClaimEvidenceLabel[] = ["support", "refute", "neutral"];
 // Claims) host inline add/edit/delete + Save; the existing Run eval
 // form lives on its own sub-tab. Edits PUT the full list back so the
 // repo on disk is the single source of truth.
-export function Goldens({ dataset }: Props) {
+//
+// State (ingestions, the three goldens lists, eval history) is owned
+// by this parent so the Stepper at the top can reflect prerequisite
+// progress (ingest → QA → connections/claims → run eval). Children
+// are controlled — they receive entries + setEntries from here.
+// Default count for the stepper's one-click synthesis. Picked small so
+// first-time users get a tractable answer-key in <1 min on laptop-class
+// hardware; per-tab controls still expose arbitrary n for power users.
+const STEPPER_SYNTH_N = 10;
+
+type SynthDimension = "qa" | "connections" | "claims";
+
+type SynthProgress = {
+  dimension: SynthDimension;
+  current: number;
+  total: number;
+};
+
+// Event shapes published by the backend's synthesize-all orchestrator.
+// Kept narrow on purpose — the page only renders a couple of fields, so
+// we don't try to model the whole payload.
+type SynthEvent =
+  | { type: "synth_started"; dimension: SynthDimension; total: number }
+  | {
+      type: "synth_item";
+      dimension: SynthDimension;
+      index: number;
+      total: number;
+      id: string;
+    }
+  | {
+      type: "synth_dimension_done";
+      dimension: SynthDimension;
+      count: number;
+    }
+  | { type: "synth_done"; counts: Record<SynthDimension, number> }
+  | {
+      type: "synth_error";
+      dimension: SynthDimension | null;
+      message: string;
+    };
+
+export function Goldens({ dataset, onGotoIngest }: Props) {
   const [tab, setTab] = useState<Tab>("qa");
+  const [ingestions, setIngestions] = useState<IngestionRun[]>([]);
+  const [qa, setQa] = useState<GoldenQA[]>([]);
+  const [connections, setConnections] = useState<GoldenConnection[]>([]);
+  const [claims, setClaims] = useState<GoldenClaim[]>([]);
+  const [history, setHistory] = useState<EvalResult[]>([]);
+  const [synthBusy, setSynthBusy] = useState(false);
+  const [synthError, setSynthError] = useState<string | null>(null);
+  const [synthProgress, setSynthProgress] = useState<SynthProgress | null>(
+    null,
+  );
+  const eventSourceRef = useRef<EventSource | null>(null);
+
+  // Close any open SSE stream on unmount; otherwise navigating away
+  // mid-synth leaks a connection.
+  useEffect(() => {
+    return () => {
+      eventSourceRef.current?.close();
+      eventSourceRef.current = null;
+    };
+  }, []);
+
+  async function handleSynthesizeAll() {
+    setSynthBusy(true);
+    setSynthError(null);
+    setSynthProgress(null);
+    let job_id: string;
+    try {
+      const resp = await api.synthesizeAllGoldens(dataset.id, STEPPER_SYNTH_N);
+      job_id = resp.job_id;
+    } catch (e: unknown) {
+      setSynthBusy(false);
+      setSynthError(e instanceof Error ? e.message : String(e));
+      return;
+    }
+
+    const es = new EventSource(api.synthEventsUrl(dataset.id, job_id));
+    eventSourceRef.current = es;
+
+    es.onmessage = (msg) => {
+      let evt: SynthEvent;
+      try {
+        evt = JSON.parse(msg.data) as SynthEvent;
+      } catch {
+        return;
+      }
+      if (evt.type === "synth_started") {
+        setSynthProgress({
+          dimension: evt.dimension,
+          current: 0,
+          total: evt.total,
+        });
+      } else if (evt.type === "synth_item") {
+        setSynthProgress({
+          dimension: evt.dimension,
+          current: evt.index,
+          total: evt.total,
+        });
+      } else if (evt.type === "synth_dimension_done") {
+        // Refresh that dimension's list mid-flight so the editor reflects
+        // it once the user switches tabs after the run.
+        void refreshDimension(evt.dimension);
+      } else if (evt.type === "synth_done") {
+        void Promise.all([
+          refreshDimension("qa"),
+          refreshDimension("connections"),
+          refreshDimension("claims"),
+        ]).finally(() => {
+          setSynthBusy(false);
+          setSynthProgress(null);
+        });
+        es.close();
+        eventSourceRef.current = null;
+      } else if (evt.type === "synth_error") {
+        setSynthError(evt.message);
+        setSynthBusy(false);
+        setSynthProgress(null);
+        es.close();
+        eventSourceRef.current = null;
+      }
+    };
+
+    es.onerror = () => {
+      // EventSource auto-reconnects on transport errors — only treat a
+      // hard close as failure if we never saw a terminal event.
+      if (es.readyState === EventSource.CLOSED && eventSourceRef.current) {
+        setSynthError("lost connection to synthesis stream");
+        setSynthBusy(false);
+        setSynthProgress(null);
+        eventSourceRef.current = null;
+      }
+    };
+  }
+
+  async function refreshDimension(dim: SynthDimension) {
+    if (dim === "qa") {
+      setQa(await api.listQaGoldens(dataset.id));
+    } else if (dim === "connections") {
+      setConnections(await api.listConnectionGoldens(dataset.id));
+    } else if (dim === "claims") {
+      setClaims(await api.listClaimGoldens(dataset.id));
+    }
+  }
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        setIngestions(await api.listIngestions(dataset.id));
+      } catch {
+        setIngestions([]);
+      }
+      try {
+        setQa(await api.listQaGoldens(dataset.id));
+      } catch {
+        setQa([]);
+      }
+      try {
+        setConnections(await api.listConnectionGoldens(dataset.id));
+      } catch {
+        setConnections([]);
+      }
+      try {
+        setClaims(await api.listClaimGoldens(dataset.id));
+      } catch {
+        setClaims([]);
+      }
+      try {
+        setHistory(await api.listResults(dataset.id));
+      } catch {
+        setHistory([]);
+      }
+    })();
+  }, [dataset.id]);
+
+  const hasDoneIngestion = ingestions.some((r) => r.status === "done");
+
   return (
     <div className="mx-auto max-w-4xl space-y-6 p-6">
-      <h1 className="text-2xl font-bold">Goldens</h1>
-      <p className="text-sm text-slate-500">
-        Dataset: <span className="font-mono">{dataset.name}</span>
-      </p>
+      <PageHeader
+        title="Goldens"
+        description="View, edit, or synthesise the golden eval entries — QA pairs, Connections, and Claims — this dataset is benchmarked against. The leaderboard's scores are computed against these."
+        plainEnglish={
+          <>
+            <Term define="The trusted answer key: hand-curated or AI-generated test questions, each paired with the passages that actually contain the answer. Scores on the Leaderboard are computed by comparing a setup's behavior against these.">
+              Goldens
+            </Term>{" "}
+            are the answer key. For each test question we record which
+            passages in the document actually contain the answer, so later we
+            can check whether a given setup found the right passages and
+            answered them correctly.{" "}
+            <Term define="Use a language model to read the document and draft test questions from it. Each generated question is tagged so you can see which ones came from the model vs. a human.">
+              Synthesise
+            </Term>{" "}
+            uses an AI to draft new questions automatically by reading the
+            document — useful for bootstrapping an answer key when you don't
+            have one yet.
+          </>
+        }
+      />
+
+      <Stepper
+        hasDoneIngestion={hasDoneIngestion}
+        qaCount={qa.length}
+        connectionCount={connections.length}
+        claimCount={claims.length}
+        resultCount={history.length}
+        synthBusy={synthBusy}
+        synthProgress={synthProgress}
+        onGotoIngest={onGotoIngest}
+        onGotoTab={setTab}
+        onSynthesizeAll={handleSynthesizeAll}
+      />
+
+      {synthError && (
+        <Card>
+          <CardContent>
+            <p role="alert" className="text-sm text-red-600">
+              Synthesis failed: {synthError}
+            </p>
+          </CardContent>
+        </Card>
+      )}
 
       <Tabs tab={tab} onChange={setTab} />
 
-      {tab === "qa" && <QaEditor dataset={dataset} />}
-      {tab === "connections" && <ConnectionsEditor dataset={dataset} />}
-      {tab === "claims" && <ClaimsEditor dataset={dataset} />}
-      {tab === "run" && <RunEvalForm dataset={dataset} />}
+      {tab === "qa" &&
+        (hasDoneIngestion ? (
+          <QaEditor dataset={dataset} entries={qa} setEntries={setQa} />
+        ) : (
+          <IngestFirstGate onGotoIngest={onGotoIngest} />
+        ))}
+      {tab === "connections" &&
+        (hasDoneIngestion ? (
+          <ConnectionsEditor
+            dataset={dataset}
+            entries={connections}
+            setEntries={setConnections}
+          />
+        ) : (
+          <IngestFirstGate onGotoIngest={onGotoIngest} />
+        ))}
+      {tab === "claims" &&
+        (hasDoneIngestion ? (
+          <ClaimsEditor
+            dataset={dataset}
+            entries={claims}
+            setEntries={setClaims}
+          />
+        ) : (
+          <IngestFirstGate onGotoIngest={onGotoIngest} />
+        ))}
+      {tab === "run" && (
+        <RunEvalForm
+          dataset={dataset}
+          ingestions={ingestions}
+          history={history}
+          setHistory={setHistory}
+        />
+      )}
     </div>
   );
+}
+
+// --- Stepper ---------------------------------------------------------
+// Numbered checklist that mirrors the workflow: ingest → author QA →
+// (optionally) author connections/claims → run eval. Each not-yet-done
+// step exposes a one-click action when its prerequisite is satisfied.
+
+type StepAction = {
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+};
+
+function Stepper({
+  hasDoneIngestion,
+  qaCount,
+  connectionCount,
+  claimCount,
+  resultCount,
+  synthBusy,
+  synthProgress,
+  onGotoIngest,
+  onGotoTab,
+  onSynthesizeAll,
+}: {
+  hasDoneIngestion: boolean;
+  qaCount: number;
+  connectionCount: number;
+  claimCount: number;
+  resultCount: number;
+  synthBusy: boolean;
+  synthProgress: SynthProgress | null;
+  onGotoIngest: () => void;
+  onGotoTab: (t: Tab) => void;
+  onSynthesizeAll: () => void;
+}) {
+  // Step 2 + step 3 both feed off the one orchestrator call. Until the
+  // run completes, *neither* step is "done"; we want a single button
+  // exposed on step 2 driving all three dimensions, and step 3 to just
+  // sit there marked optional with no competing action.
+  const synthRunning = synthBusy || synthProgress !== null;
+  const generateLabel = synthProgress
+    ? `Generating ${labelFor(synthProgress.dimension)} ${synthProgress.current}/${synthProgress.total}…`
+    : synthBusy
+      ? "Starting…"
+      : `Generate ${STEPPER_SYNTH_N} goldens (all 3)`;
+
+  const steps: {
+    n: number;
+    label: string;
+    done: boolean;
+    optional: boolean;
+    action: StepAction | null;
+  }[] = [
+    {
+      n: 1,
+      label: "Ingest the dataset",
+      done: hasDoneIngestion,
+      optional: false,
+      action: hasDoneIngestion
+        ? null
+        : { label: "Go to Ingest", onClick: onGotoIngest },
+    },
+    {
+      n: 2,
+      label: "Synthesise or add QA goldens",
+      done: qaCount > 0,
+      optional: false,
+      action:
+        hasDoneIngestion && qaCount === 0
+          ? {
+              label: generateLabel,
+              onClick: onSynthesizeAll,
+              disabled: synthRunning,
+            }
+          : null,
+    },
+    {
+      n: 3,
+      label: "Add Connections & Claims",
+      done: connectionCount > 0 || claimCount > 0,
+      optional: true,
+      action:
+        hasDoneIngestion &&
+        connectionCount === 0 &&
+        claimCount === 0 &&
+        !synthRunning
+          ? {
+              label: "Open Connections",
+              onClick: () => onGotoTab("connections"),
+            }
+          : null,
+    },
+    {
+      n: 4,
+      label: "Run eval to score this dataset",
+      done: resultCount > 0,
+      optional: false,
+      action:
+        hasDoneIngestion && qaCount > 0 && resultCount === 0
+          ? { label: "Open Run eval", onClick: () => onGotoTab("run") }
+          : null,
+    },
+  ];
+
+  return (
+    <aside
+      aria-label="goldens workflow"
+      className="rounded-md border border-slate-200 bg-white p-4"
+    >
+      <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+        How to use this page
+      </h2>
+      {synthProgress && (
+        <div
+          role="progressbar"
+          aria-valuenow={synthProgress.current}
+          aria-valuemin={0}
+          aria-valuemax={synthProgress.total}
+          aria-label={`synthesising ${synthProgress.dimension}`}
+          className="mb-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-100"
+        >
+          <div
+            className="h-full bg-blue-500 transition-all"
+            style={{
+              width: synthProgress.total
+                ? `${(synthProgress.current / synthProgress.total) * 100}%`
+                : "0%",
+            }}
+          />
+        </div>
+      )}
+      <ol className="space-y-1.5 text-sm">
+        {steps.map((s) => (
+          <li key={s.n} className="flex items-center gap-2">
+            <span
+              aria-hidden="true"
+              className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
+                s.done
+                  ? "bg-emerald-100 text-emerald-700"
+                  : "bg-slate-100 text-slate-500"
+              }`}
+            >
+              {s.done ? "✓" : s.n}
+            </span>
+            <span
+              className={
+                s.done
+                  ? "text-slate-400 line-through"
+                  : "text-slate-800"
+              }
+            >
+              {s.label}
+            </span>
+            {s.optional && !s.done && (
+              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] uppercase text-slate-500">
+                optional
+              </span>
+            )}
+            {s.action && (
+              <button
+                type="button"
+                onClick={s.action.onClick}
+                disabled={s.action.disabled}
+                className="ml-auto text-xs font-medium text-blue-700 hover:underline disabled:cursor-not-allowed disabled:text-slate-400 disabled:no-underline"
+              >
+                {s.action.label} →
+              </button>
+            )}
+          </li>
+        ))}
+      </ol>
+    </aside>
+  );
+}
+
+function labelFor(dim: SynthDimension): string {
+  if (dim === "qa") return "QA";
+  if (dim === "connections") return "Connections";
+  return "Claims";
+}
+
+function IngestFirstGate({ onGotoIngest }: { onGotoIngest: () => void }) {
+  return (
+    <Card>
+      <CardContent className="space-y-3 py-6 text-sm">
+        <p className="font-medium text-slate-900">Ingest the dataset first</p>
+        <p className="text-slate-600">
+          Editing goldens needs chunk IDs to reference, and those only exist
+          once the document has been parsed and chunked by an ingestion run.
+        </p>
+        <Button onClick={onGotoIngest}>Go to Ingest →</Button>
+      </CardContent>
+    </Card>
+  );
+}
+
+function TabCaption({ tab }: { tab: Tab }) {
+  return <p className="text-xs text-slate-500">↳ {TAB_CAPTIONS[tab]}</p>;
 }
 
 function Tabs({ tab, onChange }: { tab: Tab; onChange: (t: Tab) => void }) {
@@ -109,24 +574,19 @@ function blankQA(index: number): GoldenQA {
   };
 }
 
-function QaEditor({ dataset }: { dataset: Dataset }) {
-  const [entries, setEntries] = useState<GoldenQA[]>([]);
+function QaEditor({
+  dataset,
+  entries,
+  setEntries,
+}: {
+  dataset: Dataset;
+  entries: GoldenQA[];
+  setEntries: Dispatch<SetStateAction<GoldenQA[]>>;
+}) {
   const [busy, setBusy] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [n, setN] = useState(10);
-
-  async function refresh() {
-    try {
-      setEntries(await api.listQaGoldens(dataset.id));
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  useEffect(() => {
-    void refresh();
-  }, [dataset.id]);
 
   function updateAt(i: number, patch: Partial<GoldenQA>) {
     setEntries((prev) =>
@@ -163,7 +623,7 @@ function QaEditor({ dataset }: { dataset: Dataset }) {
     setSavedMsg(null);
     try {
       await api.synthesizeQaGoldens(dataset.id, n);
-      await refresh();
+      setEntries(await api.listQaGoldens(dataset.id));
       setSavedMsg(`Generated ${n} synthetic questions.`);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -176,6 +636,7 @@ function QaEditor({ dataset }: { dataset: Dataset }) {
     <Card>
       <CardHeader>
         <CardTitle>QA goldens</CardTitle>
+        <TabCaption tab="qa" />
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="flex items-end gap-3 rounded border border-slate-200 bg-slate-50 p-3">
@@ -376,21 +837,18 @@ function blankConnection(index: number): GoldenConnection {
   };
 }
 
-function ConnectionsEditor({ dataset }: { dataset: Dataset }) {
-  const [entries, setEntries] = useState<GoldenConnection[]>([]);
+function ConnectionsEditor({
+  dataset,
+  entries,
+  setEntries,
+}: {
+  dataset: Dataset;
+  entries: GoldenConnection[];
+  setEntries: Dispatch<SetStateAction<GoldenConnection[]>>;
+}) {
   const [busy, setBusy] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    void (async () => {
-      try {
-        setEntries(await api.listConnectionGoldens(dataset.id));
-      } catch (e: unknown) {
-        setError(e instanceof Error ? e.message : String(e));
-      }
-    })();
-  }, [dataset.id]);
 
   function updateAt(i: number, patch: Partial<GoldenConnection>) {
     setEntries((prev) =>
@@ -469,6 +927,7 @@ function ConnectionsEditor({ dataset }: { dataset: Dataset }) {
     <Card>
       <CardHeader>
         <CardTitle>Connection goldens</CardTitle>
+        <TabCaption tab="connections" />
       </CardHeader>
       <CardContent className="space-y-4">
         {error && <p className="text-sm text-red-600">{error}</p>}
@@ -607,21 +1066,18 @@ function blankClaim(index: number): GoldenClaim {
   };
 }
 
-function ClaimsEditor({ dataset }: { dataset: Dataset }) {
-  const [entries, setEntries] = useState<GoldenClaim[]>([]);
+function ClaimsEditor({
+  dataset,
+  entries,
+  setEntries,
+}: {
+  dataset: Dataset;
+  entries: GoldenClaim[];
+  setEntries: Dispatch<SetStateAction<GoldenClaim[]>>;
+}) {
   const [busy, setBusy] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    void (async () => {
-      try {
-        setEntries(await api.listClaimGoldens(dataset.id));
-      } catch (e: unknown) {
-        setError(e instanceof Error ? e.message : String(e));
-      }
-    })();
-  }, [dataset.id]);
 
   function updateAt(i: number, patch: Partial<GoldenClaim>) {
     setEntries((prev) =>
@@ -706,6 +1162,7 @@ function ClaimsEditor({ dataset }: { dataset: Dataset }) {
     <Card>
       <CardHeader>
         <CardTitle>Claim goldens</CardTitle>
+        <TabCaption tab="claims" />
       </CardHeader>
       <CardContent className="space-y-4">
         {error && <p className="text-sm text-red-600">{error}</p>}
@@ -849,15 +1306,23 @@ function ClaimsEditor({ dataset }: { dataset: Dataset }) {
   );
 }
 
-// --- Run eval form (unchanged from slice 09) ------------------------
+// --- Run eval form --------------------------------------------------
 
-function RunEvalForm({ dataset }: { dataset: Dataset }) {
-  const [ingestions, setIngestions] = useState<IngestionRun[]>([]);
+function RunEvalForm({
+  dataset,
+  ingestions,
+  history,
+  setHistory,
+}: {
+  dataset: Dataset;
+  ingestions: IngestionRun[];
+  history: EvalResult[];
+  setHistory: Dispatch<SetStateAction<EvalResult[]>>;
+}) {
   const [ingestionId, setIngestionId] = useState<number | null>(null);
   const [retriever, setRetriever] = useState<RetrieverName>("dense");
   const [judge, setJudge] = useState<string>("");
   const [result, setResult] = useState<EvalResult | null>(null);
-  const [history, setHistory] = useState<EvalResult[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -870,23 +1335,13 @@ function RunEvalForm({ dataset }: { dataset: Dataset }) {
     [doneIngestions, ingestionId],
   );
 
+  // Pick the latest done ingestion once it's available — the parent's
+  // fetch may arrive after this component mounts.
   useEffect(() => {
-    void (async () => {
-      try {
-        const rs = await api.listIngestions(dataset.id);
-        setIngestions(rs);
-        const done = rs.filter((r) => r.status === "done");
-        if (done.length > 0) setIngestionId(done[done.length - 1].id);
-      } catch {
-        setIngestions([]);
-      }
-      try {
-        setHistory(await api.listResults(dataset.id));
-      } catch {
-        setHistory([]);
-      }
-    })();
-  }, [dataset.id]);
+    if (ingestionId !== null) return;
+    if (doneIngestions.length === 0) return;
+    setIngestionId(doneIngestions[doneIngestions.length - 1].id);
+  }, [doneIngestions, ingestionId]);
 
   async function handleRun() {
     if (!selectedIngestion) return;
@@ -917,6 +1372,7 @@ function RunEvalForm({ dataset }: { dataset: Dataset }) {
       <Card>
         <CardHeader>
           <CardTitle>Run QA eval</CardTitle>
+          <TabCaption tab="run" />
         </CardHeader>
         <CardContent className="space-y-3">
           {doneIngestions.length === 0 ? (

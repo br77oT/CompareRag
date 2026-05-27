@@ -1,4 +1,10 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import {
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+  act,
+} from "@testing-library/react";
 import { vi } from "vitest";
 import { Goldens } from "./Goldens";
 import { api } from "@/lib/api";
@@ -10,6 +16,37 @@ const dataset = {
   created_at: 1,
   embedder: "",
 };
+
+// Drop-in EventSource replacement for the synthesize-all SSE stream.
+// Tests push events through ``push`` synchronously; the production
+// stream is real and reconnects on transport blips.
+class FakeEventSource {
+  static instances: FakeEventSource[] = [];
+  url: string;
+  readyState = 1; // OPEN
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 2;
+  onmessage: ((e: MessageEvent) => void) | null = null;
+  onerror: ((e: Event) => void) | null = null;
+
+  constructor(url: string) {
+    this.url = url;
+    FakeEventSource.instances.push(this);
+  }
+
+  push(event: unknown) {
+    if (this.onmessage && this.readyState === FakeEventSource.OPEN) {
+      this.onmessage(
+        new MessageEvent("message", { data: JSON.stringify(event) }),
+      );
+    }
+  }
+
+  close() {
+    this.readyState = FakeEventSource.CLOSED;
+  }
+}
 
 function fakeResult(overrides: Partial<Record<string, unknown>> = {}) {
   return {
@@ -42,6 +79,9 @@ function fakeResult(overrides: Partial<Record<string, unknown>> = {}) {
 
 describe("Goldens page", () => {
   beforeEach(() => {
+    FakeEventSource.instances = [];
+    (globalThis as unknown as { EventSource: typeof EventSource }).EventSource =
+      FakeEventSource as unknown as typeof EventSource;
     vi.spyOn(api, "listResults").mockResolvedValue([]);
     vi.spyOn(api, "listIngestions").mockResolvedValue([
       {
@@ -70,18 +110,22 @@ describe("Goldens page", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders the heading and current dataset name", async () => {
-    render(<Goldens dataset={dataset} />);
+  it("renders the heading and description", async () => {
+    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
     expect(
       await screen.findByRole("heading", { level: 1, name: /^goldens$/i }),
     ).toBeInTheDocument();
-    expect(screen.getByText(/ds-7/)).toBeInTheDocument();
+    // Dataset name lives in the App rail now, not on this page; the page
+    // header is title + description only.
+    expect(
+      screen.getByText(/golden eval entries/i),
+    ).toBeInTheDocument();
   });
 
   it("posts the configured approach to /evals/run and renders the resulting metrics", async () => {
     const runMock = vi.spyOn(api, "runEval").mockResolvedValue(fakeResult());
 
-    render(<Goldens dataset={dataset} />);
+    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
     // Slice 17: the Run-eval form is on its own sub-tab now.
     fireEvent.click(
       await screen.findByRole("tab", { name: /run eval/i }),
@@ -105,7 +149,7 @@ describe("Goldens page", () => {
       new Error("no golden QA file for dataset 'ds-7'"),
     );
 
-    render(<Goldens dataset={dataset} />);
+    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
     fireEvent.click(
       await screen.findByRole("tab", { name: /run eval/i }),
     );
@@ -119,7 +163,7 @@ describe("Goldens page", () => {
 
   it("disables the Run Eval button when no ingestion is selected", async () => {
     vi.spyOn(api, "listIngestions").mockResolvedValue([]);
-    render(<Goldens dataset={dataset} />);
+    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
     fireEvent.click(
       await screen.findByRole("tab", { name: /run eval/i }),
     );
@@ -144,7 +188,7 @@ describe("Goldens page", () => {
     ]);
     const putMock = vi.spyOn(api, "putQaGoldens").mockResolvedValue([]);
 
-    render(<Goldens dataset={dataset} />);
+    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
     // QA tab is the default landing tab.
     expect(
       await screen.findByDisplayValue("what is x?"),
@@ -159,7 +203,7 @@ describe("Goldens page", () => {
   });
 
   it("Add and Delete buttons mutate the QA editor list", async () => {
-    render(<Goldens dataset={dataset} />);
+    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
     await screen.findByRole("tab", { name: /^qa$/i });
 
     // No rows initially.
@@ -210,7 +254,7 @@ describe("Goldens page", () => {
         },
       ]);
 
-    render(<Goldens dataset={dataset} />);
+    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
     await screen.findByRole("tab", { name: /^qa$/i });
 
     const nInput = await screen.findByLabelText(/synthesize n/i);
@@ -225,6 +269,128 @@ describe("Goldens page", () => {
     await waitFor(() =>
       expect(screen.getByDisplayValue("synthesized?")).toBeInTheDocument(),
     );
+  });
+
+  it("step-2 stepper action POSTs synthesize-all, drives progress, refreshes lists on synth_done", async () => {
+    const synthMock = vi
+      .spyOn(api, "synthesizeAllGoldens")
+      .mockResolvedValue({ job_id: "job-123" });
+    // After synth_done we refresh all three lists. First mount fetches
+    // empties; the refresh-after-done calls land afterwards.
+    vi.spyOn(api, "listQaGoldens")
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([
+        {
+          id: "qa-stepper-1",
+          question: "from the stepper?",
+          answer_texts: ["a"],
+          answer_chunk_ids: ["c_1"],
+          difficulty: "easy",
+          tags: ["synthetic"],
+          source: "synthetic",
+          notes: null,
+        },
+      ]);
+
+    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
+
+    const generate = await screen.findByRole("button", {
+      name: /generate 10 goldens \(all 3\)/i,
+    });
+    fireEvent.click(generate);
+
+    await waitFor(() => expect(synthMock).toHaveBeenCalledTimes(1));
+    expect(synthMock).toHaveBeenCalledWith(7, 10);
+
+    // EventSource is created with the orchestrator's events URL.
+    await waitFor(() =>
+      expect(FakeEventSource.instances).toHaveLength(1),
+    );
+    const es = FakeEventSource.instances[0];
+    expect(es.url).toContain("synthesize-all/job-123/events");
+
+    // synth_started → label switches to "Generating QA 0/10…".
+    act(() => {
+      es.push({ type: "synth_started", dimension: "qa", total: 10 });
+    });
+    expect(
+      screen.getByRole("button", { name: /generating qa 0\/10/i }),
+    ).toBeDisabled();
+
+    // synth_item bumps the counter + the progress bar's aria-valuenow.
+    act(() => {
+      es.push({
+        type: "synth_item",
+        dimension: "qa",
+        index: 3,
+        total: 10,
+        id: "qa-0003",
+      });
+    });
+    const bar = screen.getByRole("progressbar");
+    expect(bar).toHaveAttribute("aria-valuenow", "3");
+    expect(bar).toHaveAttribute("aria-valuemax", "10");
+
+    // synth_done refreshes all three lists and clears the progress
+    // state. The refreshed QA list shows the new entry.
+    act(() => {
+      es.push({
+        type: "synth_done",
+        counts: { qa: 1, connections: 1, claims: 1 },
+      });
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByDisplayValue("from the stepper?"),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+  });
+
+  it("surfaces synth errors from the stepper as a visible banner", async () => {
+    vi.spyOn(api, "synthesizeAllGoldens").mockResolvedValue({
+      job_id: "job-err",
+    });
+
+    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
+    const generate = await screen.findByRole("button", {
+      name: /generate 10 goldens \(all 3\)/i,
+    });
+    fireEvent.click(generate);
+
+    await waitFor(() =>
+      expect(FakeEventSource.instances).toHaveLength(1),
+    );
+    const es = FakeEventSource.instances[0];
+    act(() => {
+      es.push({
+        type: "synth_error",
+        dimension: null,
+        message: "no completed ingestion for this dataset",
+      });
+    });
+
+    expect(
+      await screen.findByRole("alert"),
+    ).toHaveTextContent(/no completed ingestion/i);
+  });
+
+  it("surfaces orchestrator POST failures without opening an SSE stream", async () => {
+    vi.spyOn(api, "synthesizeAllGoldens").mockRejectedValue(
+      new Error("dataset not found"),
+    );
+
+    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: /generate 10 goldens \(all 3\)/i,
+      }),
+    );
+
+    expect(
+      await screen.findByRole("alert"),
+    ).toHaveTextContent(/dataset not found/i);
+    expect(FakeEventSource.instances).toHaveLength(0);
   });
 
   it("renders the Connections tab and saves the edited list", async () => {
@@ -243,7 +409,7 @@ describe("Goldens page", () => {
       .spyOn(api, "putConnectionGoldens")
       .mockResolvedValue([]);
 
-    render(<Goldens dataset={dataset} />);
+    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
     fireEvent.click(
       await screen.findByRole("tab", { name: /^connections$/i }),
     );
@@ -271,7 +437,7 @@ describe("Goldens page", () => {
     ]);
     const putMock = vi.spyOn(api, "putClaimGoldens").mockResolvedValue([]);
 
-    render(<Goldens dataset={dataset} />);
+    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
     fireEvent.click(await screen.findByRole("tab", { name: /^claims$/i }));
     expect(
       await screen.findByDisplayValue("the sky is blue"),
