@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { api, type Dataset, type EvalResult, type IngestionRun } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { PageHeader } from "@/components/PageHeader";
+import { Term } from "@/components/Term";
 import {
   DEFAULT_WEIGHTS,
   METRIC_KEYS,
@@ -200,10 +202,29 @@ export function Leaderboard({ dataset, onViewTrace }: Props) {
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 p-6">
-      <h1 className="text-2xl font-bold">Leaderboard</h1>
-      <p className="text-sm text-slate-500">
-        Dataset: <span className="font-mono">{dataset.name}</span>
-      </p>
+      <PageHeader
+        title="Leaderboard"
+        description="Every eval result for this dataset, one row per approach. Sort any column, or tune the weight sliders to re-rank by your own quality / latency / cost trade-off. Click a row to see a sample trace."
+        plainEnglish={
+          <>
+            Each row is a different way of building the search-and-answer
+            pipeline (which chunker, which embedder, which search method,
+            which language model). The columns score how good each one is —
+            e.g.{" "}
+            <Term define="Of the passages the answer key says are correct, what fraction did the retriever return in its top-k results? 1.0 = found all of them; 0.0 = found none.">
+              recall
+            </Term>{" "}
+            is "did it find the right passages?",{" "}
+            <Term define="For each sentence in the generated answer, an AI judge decides 'is this sentence actually supported by the retrieved passages?' The score is the fraction of supported sentences. Catches the model making things up.">
+              faithfulness
+            </Term>{" "}
+            is "is the answer actually supported by those passages?". SCORE
+            on the left is a single number combining everything; slide the
+            weights to choose what matters most to you — accuracy, speed,
+            or cost.
+          </>
+        }
+      />
 
       <WeightsPanel
         weights={weights}

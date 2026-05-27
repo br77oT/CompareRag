@@ -109,12 +109,15 @@ describe("Sweep page", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders the heading and the current dataset name", async () => {
+  it("renders the heading and description", async () => {
     render(<Sweep dataset={dataset} onSweepCreated={() => {}} />);
     expect(
       await screen.findByRole("heading", { level: 1, name: /^sweep$/i }),
     ).toBeInTheDocument();
-    expect(screen.getByText(/ds-7/)).toBeInTheDocument();
+    // Dataset name lives in the App rail now, not on this page.
+    expect(
+      screen.getByText(/cross-product across the five RAG axes/i),
+    ).toBeInTheDocument();
   });
 
   it("shows the planned estimate after clicking Plan", async () => {

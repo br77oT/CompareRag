@@ -8,6 +8,8 @@ import {
 } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageHeader } from "@/components/PageHeader";
+import { Term } from "@/components/Term";
 
 type Props = {
   sweepId: number;
@@ -199,14 +201,35 @@ export function SweepRun({ sweepId, onBack }: Props) {
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 p-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold">Sweep run</h1>
-        {onBack && (
-          <Button onClick={onBack} className="bg-slate-200 text-slate-900 hover:bg-slate-300">
-            ← Back
-          </Button>
-        )}
-      </div>
+      <PageHeader
+        title="Sweep run"
+        description="Live executor view: per-cell status as the sweep runs, streaming progress, and cancel. Each completed cell writes a row to the Leaderboard for this dataset."
+        plainEnglish={
+          <>
+            A sweep can take minutes to hours depending on how many
+            combinations you queued. This page is the live status board —
+            each row is one combination (a{" "}
+            <Term define="One specific combination of pipeline settings inside a sweep — one chunker + one embedder + one search method + one language model. The sweep runs one cell at a time and writes one Leaderboard row per cell.">
+              cell
+            </Term>
+            ), and you can watch them flip from queued → running → done
+            (with a score) or failed (with an error). Hit Cancel if you've
+            seen enough; everything that already finished still shows up on
+            the{" "}
+            <Term define="The per-dataset scoreboard. Every finished sweep cell becomes one row, sortable by any column and re-rankable by adjusting the weight sliders.">
+              Leaderboard
+            </Term>
+            .
+          </>
+        }
+        actions={
+          onBack && (
+            <Button onClick={onBack} className="bg-slate-200 text-slate-900 hover:bg-slate-300">
+              ← Back
+            </Button>
+          )
+        }
+      />
       <p className="text-sm text-slate-500">
         Sweep <span className="font-mono">#{sweepId}</span>
         {sweep && (

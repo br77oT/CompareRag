@@ -1,4 +1,15 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ComponentType, type SVGProps } from "react";
+import {
+  Activity,
+  Database,
+  Layers,
+  MessageSquare,
+  Settings,
+  Star,
+  Trophy,
+  Upload,
+} from "lucide-react";
+import { Logo } from "./components/Logo";
 import { Chat } from "./pages/Chat";
 import { Datasets } from "./pages/Datasets";
 import { Goldens } from "./pages/Goldens";
@@ -30,8 +41,77 @@ type View =
 
 const DATASET_KEY = "benchrag.dataset.selected";
 
+// ---- URL <-> View mapping --------------------------------------------------
+// Path-based routing. The selected dataset is *not* in the URL — it lives in
+// localStorage so deep-links work across reloads without leaking ids into
+// shared URLs. Dataset-scoped pages redirect to /datasets when no dataset is
+// selected.
+function viewToPath(view: View): string {
+  switch (view.kind) {
+    case "datasets":
+      return "/datasets";
+    case "ingest":
+      return "/ingest";
+    case "goldens":
+      return "/goldens";
+    case "leaderboard":
+      return "/leaderboard";
+    case "sweep":
+      return "/sweep";
+    case "sweep_run":
+      return `/sweep/${view.sweepId}`;
+    case "chat":
+      return "/chat";
+    case "trace":
+      return `/trace/${view.traceId}`;
+  }
+}
+
+function pathToView(path: string): View {
+  if (path === "/" || path === "/datasets") return { kind: "datasets" };
+  if (path === "/ingest") return { kind: "ingest" };
+  if (path === "/goldens") return { kind: "goldens" };
+  if (path === "/leaderboard") return { kind: "leaderboard" };
+  if (path === "/sweep") return { kind: "sweep" };
+  if (path === "/chat") return { kind: "chat" };
+  const sweepRun = path.match(/^\/sweep\/(\d+)$/);
+  if (sweepRun) return { kind: "sweep_run", sweepId: Number(sweepRun[1]) };
+  const trace = path.match(/^\/trace\/(\d+)$/);
+  if (trace) return { kind: "trace", traceId: Number(trace[1]) };
+  // Unknown path → land on Datasets.
+  return { kind: "datasets" };
+}
+
+function readInitialView(): View {
+  if (typeof window === "undefined") return { kind: "datasets" };
+  return pathToView(window.location.pathname);
+}
+
 export function App() {
-  const [view, setView] = useState<View>({ kind: "datasets" });
+  const [view, setViewRaw] = useState<View>(readInitialView);
+
+  // Wrap setView so every state change syncs the URL via pushState. The
+  // empty/duplicate-path guard avoids stacking identical history entries
+  // (e.g. setView called from inside a useEffect that fired on the same
+  // render).
+  function setView(next: View) {
+    setViewRaw(next);
+    if (typeof window === "undefined") return;
+    const path = viewToPath(next);
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, "", path);
+    }
+  }
+
+  // Browser back / forward → re-derive view from the new pathname.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    function onPop() {
+      setViewRaw(pathToView(window.location.pathname));
+    }
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [selectedDatasetId, setSelectedDatasetId] = useState<number | null>(
     () => {
@@ -88,6 +168,26 @@ export function App() {
       setView({ kind: "datasets" });
     }
   }, [datasets, selectedDatasetId]);
+
+  // Deep-link guard: refreshing on /ingest /goldens /chat /etc with no
+  // dataset selected lands on a blank page (the conditional render below
+  // gates on selectedDataset). Redirect to /datasets instead.
+  useEffect(() => {
+    if (selectedDataset !== null) return;
+    const datasetScoped: ViewKind[] = [
+      "ingest",
+      "goldens",
+      "leaderboard",
+      "sweep",
+      "chat",
+    ];
+    if (
+      view.kind === "sweep_run" ||
+      datasetScoped.includes(view.kind as ViewKind)
+    ) {
+      setView({ kind: "datasets" });
+    }
+  }, [view, selectedDataset]);
 
   const hasDoneIngestion = ingestions.some((r) => r.status === "done");
 
@@ -158,7 +258,10 @@ export function App() {
           />
         )}
         {view.kind === "goldens" && selectedDataset && (
-          <Goldens dataset={selectedDataset} />
+          <Goldens
+            dataset={selectedDataset}
+            onGotoIngest={() => setView({ kind: "ingest" })}
+          />
         )}
         {view.kind === "leaderboard" && selectedDataset && (
           <Leaderboard
@@ -245,8 +348,11 @@ function Rail({
       className="fixed left-0 top-0 flex h-screen w-52 flex-col justify-between border-r border-slate-200 bg-white py-4"
     >
       <div className="flex flex-col gap-2 px-3">
-        <div className="px-1 pb-2 text-base font-semibold tracking-tight text-slate-900">
-          BenchRag
+        <div className="flex items-center gap-2 px-1 pb-2">
+          <Logo size={22} />
+          <span className="text-base font-semibold tracking-tight text-slate-900">
+            BenchRag
+          </span>
         </div>
         {selectedDataset && (
           <div
@@ -269,42 +375,49 @@ function Rail({
         <nav aria-label="sections" className="mt-2 flex flex-col gap-1">
           <RailItem
             label="Datasets"
+            icon={Database}
             active={current === "datasets"}
             onClick={() => onNavigate("datasets")}
           />
           <div className="my-1 border-t border-slate-100" />
           <RailItem
             label="Ingest"
+            icon={Upload}
             active={current === "ingest"}
             disabled={!datasetScopedEnabled}
             onClick={() => onNavigate("ingest")}
           />
           <RailItem
             label="Goldens"
+            icon={Star}
             active={current === "goldens"}
             disabled={!datasetScopedEnabled}
             onClick={() => onNavigate("goldens")}
           />
           <RailItem
             label="Leaderboard"
+            icon={Trophy}
             active={current === "leaderboard"}
             disabled={!datasetScopedEnabled}
             onClick={() => onNavigate("leaderboard")}
           />
           <RailItem
             label="Sweep"
+            icon={Layers}
             active={current === "sweep"}
             disabled={!datasetScopedEnabled}
             onClick={() => onNavigate("sweep")}
           />
           <RailItem
             label="Chat"
+            icon={MessageSquare}
             active={current === "chat"}
             disabled={!chatEnabled}
             onClick={() => onNavigate("chat")}
           />
           <RailItem
             label="Trace"
+            icon={Activity}
             active={current === "trace"}
             disabled={!traceEnabled}
             onClick={() => onNavigate("trace")}
@@ -312,22 +425,32 @@ function Rail({
         </nav>
       </div>
       <div className="px-3">
-        <RailItem label="Settings" active={false} disabled onClick={() => {}} />
+        <RailItem
+          label="Settings"
+          icon={Settings}
+          active={false}
+          disabled
+          onClick={() => {}}
+        />
       </div>
     </aside>
   );
 }
+
+type IconType = ComponentType<SVGProps<SVGSVGElement>>;
 
 function RailItem({
   active,
   disabled,
   onClick,
   label,
+  icon: Icon,
 }: {
   active: boolean;
   disabled?: boolean;
   onClick: () => void;
   label: string;
+  icon: IconType;
 }) {
   return (
     <button
@@ -336,7 +459,7 @@ function RailItem({
       aria-current={active ? "page" : undefined}
       disabled={disabled}
       onClick={onClick}
-      className={`flex h-9 w-full items-center rounded-md px-3 text-left text-sm font-medium transition-colors ${
+      className={`flex h-9 w-full items-center gap-2.5 rounded-md px-3 text-left text-sm font-medium transition-colors ${
         active
           ? "bg-blue-100 text-blue-900"
           : disabled
@@ -344,7 +467,14 @@ function RailItem({
             : "text-slate-700 hover:bg-slate-100"
       } ${disabled ? "cursor-not-allowed" : ""}`}
     >
-      {label}
+      <Icon
+        aria-hidden="true"
+        width={16}
+        height={16}
+        strokeWidth={1.75}
+        className="shrink-0"
+      />
+      <span className="truncate">{label}</span>
     </button>
   );
 }

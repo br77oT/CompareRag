@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { api, type Trace as TraceData } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageHeader } from "@/components/PageHeader";
+import { Term } from "@/components/Term";
 import { CitationChip } from "@/components/CitationChip";
 
 type Props = {
@@ -50,14 +52,34 @@ export function Trace({ traceId, onBack }: Props) {
 
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold">Trace #{trace.id}</h1>
-        {onBack && (
-          <Button onClick={onBack} aria-label="back to chat">
-            Back
-          </Button>
-        )}
-      </div>
+      <PageHeader
+        title={`Trace #${trace.id}`}
+        description="Forensics for one query: per-stage timings, retrieval scores, the assembled prompt, the answer, and the USD cost. Linked from Chat answers and Leaderboard rows."
+        plainEnglish={
+          <>
+            Every time you ask a question, the app records each step it
+            took — which passages it found and how confident it was about
+            them (a score), the exact text it sent to the AI model (the{" "}
+            <Term define="The full text sent to the language model. It usually includes the question plus the retrieved passages, formatted with instructions like 'answer using only the sources below'.">
+              prompt
+            </Term>
+            ), the model's reply, how long every step took (
+            <Term define="The piece of time-elapsed work a step took, in milliseconds. Stages include: embed the question, search the vector store, optional rerank, generate the answer.">
+              stage timings
+            </Term>
+            ), and how much it cost in dollars. This page replays that
+            record so you can see <em>why</em> a question got the answer it
+            did.
+          </>
+        }
+        actions={
+          onBack && (
+            <Button onClick={onBack} aria-label="back to chat">
+              Back
+            </Button>
+          )
+        }
+      />
 
       <Card>
         <CardHeader>

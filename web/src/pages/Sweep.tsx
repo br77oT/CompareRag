@@ -13,6 +13,8 @@ import {
 } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageHeader } from "@/components/PageHeader";
+import { Term } from "@/components/Term";
 
 type Props = {
   dataset: Dataset;
@@ -159,10 +161,29 @@ export function Sweep({ dataset, onSweepCreated }: Props) {
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 p-6">
-      <h1 className="text-2xl font-bold">Sweep</h1>
-      <p className="text-sm text-slate-500">
-        Dataset: <span className="font-mono">{dataset.name}</span>
-      </p>
+      <PageHeader
+        title="Sweep"
+        description="Define a cross-product across the five RAG axes (parser × chunker × embedder × vector store × retriever × generator). The planner deduplicates ingestion and shows estimated runtime + cost before you commit."
+        plainEnglish={
+          <>
+            A{" "}
+            <Term define="A batch run that benchmarks many pipeline settings at once. You pick options for each step of the pipeline; the app multiplies them together to produce one row per combination on the Leaderboard.">
+              sweep
+            </Term>{" "}
+            tries many combinations of settings at once. You tick boxes for
+            each step of the pipeline; the app multiplies them together (so
+            2 chunkers × 3 embedders × 4 search methods = 24 runs — this is
+            the{" "}
+            <Term define="Every selection in one axis paired with every selection in every other axis. Picking 2 + 3 + 4 options across three axes produces 2 × 3 × 4 = 24 combinations.">
+              cross-product
+            </Term>
+            ) and tells you roughly how long it'll take and how much it'll
+            cost before you commit. Once you confirm, every combination's
+            score lands on the Leaderboard so you can compare them
+            head-to-head.
+          </>
+        }
+      />
 
       <Card>
         <CardHeader>

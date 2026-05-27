@@ -15,6 +15,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { CitationChip } from "@/components/CitationChip";
+import { PageHeader } from "@/components/PageHeader";
+import { Term } from "@/components/Term";
 
 type ChatProps = {
   dataset: Dataset;
@@ -188,10 +190,26 @@ export function Chat({ dataset, onViewTrace, onGotoIngest }: ChatProps) {
 
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-6">
-      <h1 className="text-2xl font-bold">Chat</h1>
-      <p className="text-sm text-slate-500">
-        Dataset: <span className="font-mono">{dataset.name}</span>
-      </p>
+      <PageHeader
+        title="Chat"
+        description="Ask ad-hoc questions against a chosen ingestion, or use Compare to spot-check all four retrievers side-by-side on the same question. Every query writes a Trace you can drill into."
+        plainEnglish={
+          <>
+            Type a question and the app: (1) searches the document for the
+            most relevant passages — this is{" "}
+            <Term define="The search step that picks which passages from the document are most likely to answer the question. Four methods are available: Dense (meaning-based), BM25 (keyword-based), Hybrid (both), and Hybrid+Rerank (both, then a quality re-ordering pass).">
+              retrieval
+            </Term>
+            , (2) sends those passages plus your question to an AI{" "}
+            <Term define="The AI that writes the final answer. It reads the question plus the retrieved passages and produces a paragraph of text. Examples: Ollama (local) qwen2.5, OpenAI gpt-4o, Anthropic Claude.">
+              language model
+            </Term>
+            , and (3) shows the model's answer. Compare retrievers runs the
+            search step four different ways at once so you can see which
+            method finds the best passages for that question.
+          </>
+        }
+      />
 
       <ModeTabs mode={mode} onChange={(m) => { setMode(m); clearOutputs(); }} />
 

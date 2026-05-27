@@ -3,6 +3,8 @@ import { api, type Dataset } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageHeader } from "@/components/PageHeader";
+import { Term } from "@/components/Term";
 
 type Props = {
   onSelect?: (dataset: Dataset) => void;
@@ -59,7 +61,26 @@ export function Datasets({ onSelect, selectedDatasetId }: Props) {
 
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-6">
-      <h1 className="text-2xl font-bold">Datasets</h1>
+      <PageHeader
+        title="Datasets"
+        description="Create and manage the corpora and golden eval data each benchmark runs against. Selecting one becomes the global context for Ingest, Goldens, Chat, Sweep, and Leaderboard."
+        plainEnglish={
+          <>
+            A{" "}
+            <Term define="A named bundle of documents (the corpus) and the test questions used to score how well different setups answer them.">
+              dataset
+            </Term>{" "}
+            is a folder of documents (PDFs) plus a set of test questions
+            with their correct answers. Think of it like a study guide — the
+            documents are your textbook, and the test questions are how we
+            measure whether different{" "}
+            <Term define="A specific combination of choices for each step of the pipeline: how to parse the PDF, split it into passages, turn passages into searchable numbers, search them, and write the final answer.">
+              AI setups
+            </Term>{" "}
+            can find and answer them correctly.
+          </>
+        }
+      />
 
       <Card>
         <CardHeader>

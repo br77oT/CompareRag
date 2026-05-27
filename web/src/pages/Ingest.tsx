@@ -10,6 +10,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageHeader } from "@/components/PageHeader";
+import { Term } from "@/components/Term";
 
 type Props = {
   dataset: Dataset;
@@ -113,10 +115,27 @@ export function Ingest({ dataset, onIngestComplete }: Props) {
 
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-6">
-      <h1 className="text-2xl font-bold">Ingest</h1>
-      <p className="text-sm text-slate-500">
-        Dataset: <span className="font-mono">{dataset.name}</span>
-      </p>
+      <PageHeader
+        title="Ingest"
+        description="Load a PDF into this dataset using a chosen chunker, embedder, and vector store. Each unique combination becomes one cached collection — running Ingest again with the same tuple is a no-op."
+        plainEnglish={
+          <>
+            Ingesting a PDF means four things: read the file, break it into
+            smaller passages (called{" "}
+            <Term define="A short passage of text the document was split into. The whole document is sliced into many of these so each search result is small enough to feed back to a language model.">
+              chunks
+            </Term>
+            ), turn each passage into a list of numbers that captures its
+            meaning (an{" "}
+            <Term define="A list of numbers (typically a few hundred long) that represents the meaning of a piece of text. Passages with similar meanings end up with similar numbers, which is what makes meaning-based search possible.">
+              embedding
+            </Term>
+            ), and store those numbers in a database we can search through (a
+            vector store). You only need to do this once per combination of
+            settings — the same PDF + same settings is reused next time.
+          </>
+        }
+      />
 
       <Card>
         <CardHeader>
