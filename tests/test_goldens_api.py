@@ -133,9 +133,9 @@ def test_synthesize_qa_appends_to_file(db, goldens_root, monkeypatch):
     ]
     called: dict[str, object] = {}
 
-    def fake_synth(*, dataset_name, corpus_path, n, seed=None):
+    def fake_synth(*, dataset_id, dataset_name, n, seed=None):
+        called["dataset_id"] = dataset_id
         called["dataset_name"] = dataset_name
-        called["corpus_path"] = corpus_path
         called["n"] = n
         called["seed"] = seed
         return fake
@@ -151,10 +151,12 @@ def test_synthesize_qa_appends_to_file(db, goldens_root, monkeypatch):
     body = r.json()
     assert [e["id"] for e in body] == ["qa-001", "qa-002"]
 
-    # The helper got the dataset's name + corpus path + n.
+    # The helper got the dataset's id + name + n. ``dataset_id`` is the
+    # primary lookup key (slice 20 reuses ingested chunks instead of
+    # re-parsing the corpus folder).
     assert called == {
+        "dataset_id": ds_id,
         "dataset_name": "ds-syn",
-        "corpus_path": "/p/corpus.pdf",
         "n": 2,
         "seed": 7,
     }
@@ -163,6 +165,24 @@ def test_synthesize_qa_appends_to_file(db, goldens_root, monkeypatch):
     r = client.get(f"/datasets/{ds_id}/goldens/qa")
     assert r.status_code == 200, r.text
     assert len(r.json()) == 2
+
+
+def test_synthesize_qa_requires_done_ingestion(db, goldens_root):
+    """Without a done IngestionRun there are no chunks to sample from.
+
+    Slice 20: surface a structured 4xx pointing the operator at Ingest
+    rather than the 500 IsADirectoryError that the old parse_pdf(folder)
+    path produced.
+    """
+    ds_id = _make_dataset(db, name="ds-no-ingest")
+    client = TestClient(create_app())
+    r = client.post(
+        f"/datasets/{ds_id}/goldens/qa/synthesize",
+        json={"n": 3},
+    )
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]
+    assert "ingest" in detail.lower()
 
 
 def test_synthesize_qa_preserves_existing_entries(db, goldens_root, monkeypatch):

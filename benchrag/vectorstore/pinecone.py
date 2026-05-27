@@ -247,6 +247,81 @@ class PineconeStore:
             out.append({"score": match.get("score", 0.0), **meta})
         return out
 
+    def list_chunks(self, collection: str) -> list[Chunk]:
+        """List + fetch every vector and reconstruct chunks from metadata.
+
+        Pinecone has no single "scroll" endpoint; ``GET /vectors/list``
+        returns a paginated stream of vector ids, then
+        ``GET /vectors/fetch?ids=...`` returns metadata for those ids.
+        Used by the slice-20 goldens synthesizer so it can reuse the
+        chunker output rather than re-parse the corpus folder.
+        """
+        native = self.native_collection_name(collection)
+        host = self._host_for(native)
+        chunks: list[Chunk] = []
+        next_token: str | None = None
+        while True:
+            list_params: dict[str, Any] = {"limit": 100}
+            if next_token:
+                list_params["paginationToken"] = next_token
+            try:
+                list_resp = self._http().get(
+                    f"{host}/vectors/list",
+                    params=list_params,
+                    headers=self._headers(),
+                )
+            except httpx.HTTPError as exc:
+                raise PineconeError(f"failed to reach Pinecone: {exc}") from exc
+            if list_resp.status_code >= 400:
+                raise PineconeError(
+                    f"pinecone {list_resp.status_code}: {list_resp.text}"
+                )
+            try:
+                list_data = list_resp.json()
+            except ValueError as exc:
+                raise PineconeError(f"malformed pinecone response: {exc}") from exc
+
+            ids = [v["id"] for v in list_data.get("vectors", []) if "id" in v]
+            if ids:
+                try:
+                    fetch_resp = self._http().get(
+                        f"{host}/vectors/fetch",
+                        params=[("ids", i) for i in ids],
+                        headers=self._headers(),
+                    )
+                except httpx.HTTPError as exc:
+                    raise PineconeError(f"failed to reach Pinecone: {exc}") from exc
+                if fetch_resp.status_code >= 400:
+                    raise PineconeError(
+                        f"pinecone {fetch_resp.status_code}: {fetch_resp.text}"
+                    )
+                try:
+                    fetch_data = fetch_resp.json()
+                except ValueError as exc:
+                    raise PineconeError(
+                        f"malformed pinecone response: {exc}"
+                    ) from exc
+                for vec in (fetch_data.get("vectors") or {}).values():
+                    meta = vec.get("metadata") or {}
+                    chunk_id = meta.get("chunk_id") or vec.get("id")
+                    if not chunk_id:
+                        continue
+                    chunks.append(
+                        Chunk(
+                            chunk_id=chunk_id,
+                            text=meta.get("text", ""),
+                            heading_path=list(meta.get("heading_path") or []),
+                            page=meta.get("page"),
+                            token_count=meta.get("token_count") or 0,
+                            source_path=meta.get("source_path"),
+                        )
+                    )
+
+            next_token = (list_data.get("pagination") or {}).get("next") or None
+            if not next_token:
+                break
+        return chunks
+
     def delete_collection(self, collection: str) -> None:
         native = self.native_collection_name(collection)
         try:

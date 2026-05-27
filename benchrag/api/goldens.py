@@ -8,10 +8,12 @@ Three dimensions (qa, connections, claims) each get the same shape:
 
 QA additionally exposes:
 
-- ``POST   /datasets/{id}/goldens/qa/synthesize`` — parse the dataset's
-  corpus PDF, chunk it, sample ``n`` chunks, ask the configured Ollama
-  generator for one question per chunk, append the resulting entries to
-  ``qa.json`` and return them.
+- ``POST   /datasets/{id}/goldens/qa/synthesize`` — pull chunks from the
+  dataset's latest done :class:`~benchrag.ingestion.models.IngestionRun`
+  (slice 20: reuses ingested chunks rather than re-parsing the corpus
+  folder), sample ``n`` of them, ask the configured Ollama generator
+  for one question per chunk, append the entries to ``qa.json`` and
+  return them.
 
 The repositories live under :mod:`benchrag.evals.golden`,
 :mod:`benchrag.connections.golden`, :mod:`benchrag.claims.golden`. They
@@ -31,9 +33,16 @@ from benchrag.claims.golden import GoldenClaim, GoldenClaimRepository
 from benchrag.connections.golden import GoldenConnection, GoldenConnectionRepository
 from benchrag.datasets.service import DatasetNotFoundError, get_dataset
 from benchrag.evals.golden import GoldenQA, GoldenQARepository, default_golden_root
+from benchrag.ingestion.runs import list_runs_for_dataset
 from benchrag.store.db import connect
+from benchrag.vectorstore import VectorStoreError, VectorStoreRegistry
+
 
 router = APIRouter(prefix="/datasets")
+
+
+class NoDoneIngestionError(LookupError):
+    """The dataset has no completed ingestion to source chunks from."""
 
 
 def _goldens_root() -> Path:
@@ -95,13 +104,15 @@ def synthesize_qa(dataset_id: int, req: SynthesizeQARequest) -> list[GoldenQA]:
     ds = _dataset_or_404(dataset_id)
     try:
         entries = _synthesize_qa(
+            dataset_id=dataset_id,
             dataset_name=ds.name,
-            corpus_path=ds.corpus_path,
             n=req.n,
             seed=req.seed,
         )
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except NoDoneIngestionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except VectorStoreError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     _qa_repo().append(ds.name, entries)
@@ -110,39 +121,51 @@ def synthesize_qa(dataset_id: int, req: SynthesizeQARequest) -> list[GoldenQA]:
 
 def _synthesize_qa(
     *,
+    dataset_id: int,
     dataset_name: str,
-    corpus_path: str,
     n: int,
     seed: int | None,
 ) -> list[GoldenQA]:
-    """Parse + chunk the dataset's corpus and run the QA synth pipeline.
+    """Source chunks from the dataset's latest done ingestion + synth QA.
 
-    Lazy-imports the heavy dependencies (tiktoken / docling / Ollama)
-    so this module stays cheap to import in the API smoke tests, which
-    monkeypatch this function with a fake. Production callers
-    (``synthesize_qa`` endpoint) take the real implementation.
+    Slice 20 fix: the old implementation called ``parse_pdf`` on
+    ``Dataset.corpus_path`` directly, which broke with
+    ``IsADirectoryError`` because corpus_path is the folder containing
+    PDFs, not a single file. Reusing already-ingested chunks also
+    avoids: re-parsing a 20 s document, picking *which* PDF in a
+    multi-doc corpus, and drifting between the chunker the goldens
+    were generated against and the one queries hit.
 
-    ``dataset_name`` is here for parity with the test fake's signature
-    and for future dataset-aware tuning; the heavy work only depends
-    on ``corpus_path`` + ``n`` + ``seed``.
+    Lazy-imports the Ollama generator so this module stays cheap to
+    import in the API smoke tests, which monkeypatch this function
+    with a fake.
+
+    Raises :class:`NoDoneIngestionError` when the dataset has no
+    completed ingestion yet — the endpoint surfaces this as a 409 so
+    the operator knows to run Ingest first.
     """
     del dataset_name  # parity with the test fake; pipeline doesn't need it
-    import tiktoken
+    runs = list_runs_for_dataset(connect(), dataset_id)
+    latest_done = next((r for r in reversed(runs) if r.status == "done"), None)
+    if latest_done is None:
+        raise NoDoneIngestionError(
+            "no completed ingestion for this dataset — run Ingest first, "
+            "then synthesize QA goldens from the resulting chunks"
+        )
 
-    from benchrag.chunking import ChunkerRegistry
+    registry = VectorStoreRegistry()
+    store = registry.build(latest_done.vector_store_id)
+    chunks = store.list_chunks(latest_done.collection_name)
+    if not chunks:
+        raise ValueError(
+            f"ingestion run {latest_done.id} reports no chunks in collection "
+            f"{latest_done.collection_name!r} — re-ingest before synthesizing"
+        )
+
     from benchrag.evals.generate_qa import generate_synthetic_qa
     from benchrag.generation.ollama import OllamaGenerator
-    from benchrag.ingestion.document_processor import parse_pdf
     from benchrag.settings import settings
 
-    enc = tiktoken.get_encoding("cl100k_base")
-    chunker = ChunkerRegistry(
-        token_counter_factory=lambda: lambda t: len(enc.encode(t))
-    ).build(f'structure:{{"target_tokens":{settings.chunk_target_tokens}}}')
-    sections = parse_pdf(corpus_path)
-    chunks = chunker.chunk(sections, source_path=corpus_path)
-    if not chunks:
-        raise ValueError(f"no chunks parsed from {corpus_path}")
     generator = OllamaGenerator(model=settings.ollama_model)
     return generate_synthetic_qa(
         chunks=chunks,

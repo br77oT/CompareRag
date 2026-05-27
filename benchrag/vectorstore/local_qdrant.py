@@ -158,6 +158,48 @@ class LocalQdrantStore:
         )
         return [{"score": h.score, **(h.payload or {})} for h in resp.points]
 
+    def list_chunks(self, collection: str) -> list[Chunk]:
+        """Reconstruct all chunks in the collection from their payloads.
+
+        Used by the goldens synthesizer (slice 20) so it can reuse the
+        chunker output that was already paid for at ingest time. Pages
+        through Qdrant's ``scroll`` API; the API contract returns
+        ``(records, next_offset)`` with ``None`` when exhausted.
+        """
+        client = self._client()
+        name = self.native_collection_name(collection)
+        chunks: list[Chunk] = []
+        offset: Any = None
+        while True:
+            records, next_offset = client.scroll(
+                collection_name=name,
+                limit=256,
+                with_payload=True,
+                with_vectors=False,
+                offset=offset,
+            )
+            for rec in records:
+                payload = getattr(rec, "payload", None) or {}
+                chunk_id = payload.get("chunk_id")
+                if not chunk_id:
+                    continue
+                chunks.append(
+                    Chunk(
+                        chunk_id=chunk_id,
+                        text=payload.get("text", ""),
+                        heading_path=list(payload.get("heading_path") or []),
+                        page=payload.get("page"),
+                        token_count=payload.get("token_count") or 0,
+                        source_path=payload.get("source_path"),
+                        doc_id=payload.get("doc_id"),
+                        bbox=payload.get("bbox"),
+                    )
+                )
+            if next_offset is None:
+                break
+            offset = next_offset
+        return chunks
+
     def delete_collection(self, collection: str) -> None:
         client = self._client()
         name = self.native_collection_name(collection)

@@ -71,6 +71,38 @@ class _FakeQdrantClient:
         self.upsert_calls: list[dict] = []
         self.search_calls: list[dict] = []
         self.deleted: list[str] = []
+        # Records to return from ``scroll`` keyed by collection name.
+        self.scroll_pages: dict[str, list[list[dict]]] = {}
+        self.scroll_calls: list[dict] = []
+
+    def scroll(
+        self,
+        *,
+        collection_name,
+        limit,
+        with_payload=True,
+        with_vectors=False,
+        offset=None,
+    ):
+        self.scroll_calls.append(
+            {
+                "collection_name": collection_name,
+                "limit": limit,
+                "offset": offset,
+            }
+        )
+        pages = self.scroll_pages.get(collection_name, [])
+        idx = offset or 0
+        if idx >= len(pages):
+            return ([], None)
+
+        class _Record:
+            def __init__(self, payload):
+                self.payload = payload
+
+        records = [_Record(p) for p in pages[idx]]
+        next_offset = idx + 1 if idx + 1 < len(pages) else None
+        return (records, next_offset)
 
     def get_collections(self):
         class _Coll:
@@ -204,6 +236,54 @@ def test_local_qdrant_search_sparse_returns_payload_with_score():
     )
     assert hits[0]["score"] == 0.7
     assert hits[0]["chunk_id"] == "c2"
+
+
+def test_local_qdrant_list_chunks_reconstructs_from_payload():
+    fake = _FakeQdrantClient()
+    fake.scroll_pages["col"] = [
+        [
+            {
+                "chunk_id": "c1",
+                "text": "alpha",
+                "heading_path": ["intro"],
+                "page": 1,
+                "source_path": "/x.pdf",
+                "token_count": 5,
+                "doc_id": "d1",
+                "bbox": [0.0, 0.0, 1.0, 1.0],
+            },
+        ],
+        [
+            {
+                "chunk_id": "c2",
+                "text": "beta",
+                "heading_path": [],
+                "page": 2,
+                "source_path": "/x.pdf",
+                "token_count": 4,
+                "doc_id": "d1",
+                "bbox": None,
+            },
+        ],
+    ]
+    store = LocalQdrantStore(url="http://localhost:6333", _client=fake)
+    chunks = store.list_chunks("col")
+    assert [c.chunk_id for c in chunks] == ["c1", "c2"]
+    assert chunks[0].text == "alpha"
+    assert chunks[0].heading_path == ["intro"]
+    assert chunks[0].page == 1
+    assert chunks[0].source_path == "/x.pdf"
+    assert chunks[0].token_count == 5
+    assert chunks[0].doc_id == "d1"
+    assert chunks[0].bbox == [0.0, 0.0, 1.0, 1.0]
+    # Pagination: both pages drained until next_offset is None.
+    assert len(fake.scroll_calls) >= 2
+
+
+def test_local_qdrant_list_chunks_empty_collection_returns_empty():
+    fake = _FakeQdrantClient()
+    store = LocalQdrantStore(url="http://localhost:6333", _client=fake)
+    assert store.list_chunks("missing") == []
 
 
 def test_local_qdrant_delete_collection_removes_when_present():
@@ -430,6 +510,50 @@ def test_pinecone_search_sparse_returns_payload_with_score():
         k=2,
     )
     assert hits[0]["chunk_id"] == "c2"
+
+
+def test_pinecone_list_chunks_paginates_through_list_then_fetches():
+    """list returns ids in pages; fetch returns metadata; chunks rebuilt."""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "GET" and req.url.path == "/indexes/dataset-7--abc":
+            return httpx.Response(200, json=_pinecone_create_response("dataset-7--abc"))
+        if req.method == "GET" and req.url.path == "/vectors/list":
+            token = req.url.params.get("paginationToken")
+            if not token:
+                return httpx.Response(
+                    200,
+                    json={
+                        "vectors": [{"id": "c1"}, {"id": "c2"}],
+                        "pagination": {"next": "page2"},
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={"vectors": [{"id": "c3"}], "pagination": {}},
+            )
+        if req.method == "GET" and req.url.path == "/vectors/fetch":
+            ids = req.url.params.get_list("ids")
+            vectors = {}
+            for cid in ids:
+                vectors[cid] = {
+                    "id": cid,
+                    "metadata": {
+                        "chunk_id": cid,
+                        "text": f"text-{cid}",
+                        "heading_path": [],
+                        "token_count": 1,
+                        "source_path": "/x.pdf",
+                    },
+                }
+            return httpx.Response(200, json={"vectors": vectors})
+        return httpx.Response(500)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    store = PineconeStore(api_key="k", environment="us-east-1-aws", client=client)
+    chunks = store.list_chunks("dataset_7__abc")
+    ids = sorted(c.chunk_id for c in chunks)
+    assert ids == ["c1", "c2", "c3"]
 
 
 def test_pinecone_delete_collection_calls_api():
