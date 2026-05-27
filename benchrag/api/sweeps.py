@@ -84,6 +84,12 @@ class SweepAxes(BaseModel):
 
 class SweepPlanRequest(BaseModel):
     axes: SweepAxes
+    # Slice 22: optional judge override. The planner ignores this; the
+    # value is persisted on the Sweep row by ``create_sweep`` and read
+    # back by ``_build_cell_runner`` so every cell's eval call carries
+    # the operator's chosen judge. ``None`` keeps today's behaviour
+    # (the eval endpoint falls back to ``DEFAULT_JUDGE_ID``).
+    judge: str | None = None
 
 
 class IngestionConfigOut(BaseModel):
@@ -130,6 +136,7 @@ class SweepOut(BaseModel):
     created_at: float
     started_at: float | None = None
     completed_at: float | None = None
+    judge: str | None = None
 
 
 class QueryCellOut(BaseModel):
@@ -288,6 +295,7 @@ def _to_sweep_out(row) -> SweepOut:
         created_at=row.created_at,
         started_at=row.started_at,
         completed_at=row.completed_at,
+        judge=row.judge,
     )
 
 
@@ -359,7 +367,7 @@ def create_sweep(dataset_id: int, req: SweepPlanRequest) -> SweepOut:
         raise HTTPException(
             status_code=422, detail="sweep must include at least one cell"
         )
-    sweep = create_sweep_from_plan(connect(), plan)
+    sweep = create_sweep_from_plan(connect(), plan, judge=req.judge)
     return _to_sweep_out(sweep)
 
 
@@ -410,7 +418,7 @@ def list_cells_endpoint(sweep_id: int) -> list[QueryCellOut]:
 # -- Slice 13: execution + SSE + cancel ------------------------------------
 
 
-def _build_cell_runner(dataset_id: int) -> CellRunner:
+def _build_cell_runner(dataset_id: int, judge: str | None = None) -> CellRunner:
     """Construct the production cell runner.
 
     The runner drives one cell through ingestion (if not cached) +
@@ -426,8 +434,13 @@ def _build_cell_runner(dataset_id: int) -> CellRunner:
     ingested config the eval call fails and the cell is marked failed
     with the error surfaced to the SSE stream. (Auto-ingest can land
     as a follow-up; the state machine is what slice 13 is about.)
+
+    ``judge`` (slice 22) is the operator-chosen override read off the
+    sweep row. ``None`` falls back to the eval endpoint's
+    ``DEFAULT_JUDGE_ID``.
     """
-    from benchrag.api.evals import EvalRunRequest, run_eval
+    from benchrag.api import evals as evals_api
+    from benchrag.api.evals import EvalRunRequest
 
     def runner(cell, *, emit_stage):
         try:
@@ -438,8 +451,9 @@ def _build_cell_runner(dataset_id: int) -> CellRunner:
                 vector_store=cell.vector_store,
                 retriever=cell.retriever,
                 generator=cell.generator,
+                judge=judge,
             )
-            resp = run_eval(dataset_id, req)
+            resp = evals_api.run_eval(dataset_id, req)
         except HTTPException as exc:
             # Re-raise the underlying error so the executor records it
             # as a cell failure with a useful class + message.
@@ -531,7 +545,7 @@ def run_sweep_endpoint(sweep_id: int) -> dict:
             status_code=409,
             detail=f"sweep {sweep_id} is in {sweep.status!r}; cannot re-run",
         )
-    runner = _build_cell_runner(sweep.dataset_id)
+    runner = _build_cell_runner(sweep.dataset_id, sweep.judge)
 
     # Run synchronously when called from the test client so the smoke
     # tests don't have to poll for completion. The TestClient is

@@ -42,6 +42,9 @@ class SweepRow:
     ``axes`` is the JSON-decoded :class:`SweepSpec` axis lists; the
     Sweep Run page renders these as the operator's original selection
     even after individual cells have been ticked off.
+
+    ``judge`` is the slice-22 optional override; ``None`` falls back
+    to :data:`benchrag.api.evals.DEFAULT_JUDGE_ID` at cell-runner time.
     """
 
     id: int
@@ -53,6 +56,7 @@ class SweepRow:
     created_at: float
     started_at: float | None = None
     completed_at: float | None = None
+    judge: str | None = None
 
 
 @dataclass(frozen=True)
@@ -77,8 +81,15 @@ class QueryCellRow:
     result_summary: dict | None = None
 
 
-def create_sweep_from_plan(conn: sqlite3.Connection, plan: Plan) -> SweepRow:
-    """Insert a ``Sweep`` + one ``QueryCell`` per plan cell, all queued."""
+def create_sweep_from_plan(
+    conn: sqlite3.Connection, plan: Plan, *, judge: str | None = None
+) -> SweepRow:
+    """Insert a ``Sweep`` + one ``QueryCell`` per plan cell, all queued.
+
+    ``judge`` (slice 22) is persisted on the sweep row; the executor's
+    cell runner forwards it into every ``EvalRunRequest``. ``None`` keeps
+    today's behaviour (the eval endpoint falls back to its own default).
+    """
     now = time.time()
     axes = {
         "parsers": plan.spec.parsers,
@@ -93,8 +104,8 @@ def create_sweep_from_plan(conn: sqlite3.Connection, plan: Plan) -> SweepRow:
             """
             INSERT INTO sweeps(
                 dataset_id, axes, status,
-                estimate_runtime_ms, estimate_cost_usd, created_at
-            ) VALUES (?, ?, 'queued', ?, ?, ?)
+                estimate_runtime_ms, estimate_cost_usd, created_at, judge
+            ) VALUES (?, ?, 'queued', ?, ?, ?, ?)
             """,
             (
                 plan.spec.dataset_id,
@@ -102,6 +113,7 @@ def create_sweep_from_plan(conn: sqlite3.Connection, plan: Plan) -> SweepRow:
                 plan.estimate_runtime_ms,
                 plan.estimate_cost_usd,
                 now,
+                judge,
             ),
         )
         sweep_id = cur.lastrowid
@@ -133,7 +145,7 @@ def get_sweep(conn: sqlite3.Connection, sweep_id: int) -> SweepRow:
         """
         SELECT id, dataset_id, axes, status,
                estimate_runtime_ms, estimate_cost_usd, created_at,
-               started_at, completed_at
+               started_at, completed_at, judge
           FROM sweeps WHERE id = ?
         """,
         (sweep_id,),
@@ -148,7 +160,7 @@ def list_sweeps(conn: sqlite3.Connection, dataset_id: int) -> list[SweepRow]:
         """
         SELECT id, dataset_id, axes, status,
                estimate_runtime_ms, estimate_cost_usd, created_at,
-               started_at, completed_at
+               started_at, completed_at, judge
           FROM sweeps WHERE dataset_id = ?
           ORDER BY id
         """,
@@ -343,6 +355,7 @@ def _row_to_sweep(row: sqlite3.Row) -> SweepRow:
         created_at=row["created_at"],
         started_at=row["started_at"],
         completed_at=row["completed_at"],
+        judge=row["judge"],
     )
 
 

@@ -50,6 +50,9 @@ export function Sweep({ dataset, onSweepCreated }: Props) {
     [],
   );
   const [generators, setGenerators] = useState<string[]>([]);
+  // Slice 22: judge override. Empty string ("") means "default judge"
+  // and round-trips to the API as ``null``.
+  const [judge, setJudge] = useState<string>("");
 
   const [plan, setPlan] = useState<SweepPlan | null>(null);
   const [planning, setPlanning] = useState(false);
@@ -120,12 +123,17 @@ export function Sweep({ dataset, onSweepCreated }: Props) {
     retrievers.length > 0 &&
     generators.length > 0;
 
+  // Empty-string -> null so the API call always sends a real null when
+  // the operator hasn't picked anything. The eval endpoint reads null
+  // as "use DEFAULT_JUDGE_ID".
+  const judgeForApi: string | null = judge === "" ? null : judge;
+
   async function handlePlan() {
     if (!planEnabled) return;
     setPlanning(true);
     setError(null);
     try {
-      setPlan(await api.planSweep(dataset.id, axes));
+      setPlan(await api.planSweep(dataset.id, axes, judgeForApi));
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
       setPlan(null);
@@ -139,7 +147,7 @@ export function Sweep({ dataset, onSweepCreated }: Props) {
     setConfirming(true);
     setError(null);
     try {
-      const sweep = await api.createSweep(dataset.id, plan.axes);
+      const sweep = await api.createSweep(dataset.id, plan.axes, judgeForApi);
       setCreated(sweep);
       onSweepCreated(sweep);
     } catch (e: unknown) {
@@ -233,15 +241,43 @@ export function Sweep({ dataset, onSweepCreated }: Props) {
               onChange={setGenerators}
             />
           </div>
-          <div className="mt-6 flex items-center gap-3">
-            <Button onClick={handlePlan} disabled={!planEnabled || planning}>
-              {planning ? "Planning…" : "Plan"}
-            </Button>
-            {!planEnabled && (
+          <div className="mt-6 space-y-4">
+            <fieldset className="space-y-1">
+              <legend className="text-xs font-semibold uppercase text-slate-500">
+                Judge
+              </legend>
+              <label className="flex items-center gap-2 text-sm">
+                <span className="sr-only">Judge</span>
+                <select
+                  aria-label="Judge"
+                  className="rounded border border-slate-300 bg-white px-2 py-1 font-mono text-sm"
+                  value={judge}
+                  onChange={(e) => setJudge(e.target.value)}
+                >
+                  <option value="">Default judge</option>
+                  {generatorOptions.map((g) => (
+                    <option key={g.id} value={g.id} disabled={!g.available}>
+                      {g.label}
+                      {g.available ? "" : ` — ${g.reason || "unavailable"}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <p className="text-xs text-slate-500">
-                Pick at least one value per axis to plan a sweep.
+                Overrides the eval harness judge for every cell in this
+                sweep. Leave on Default to use the API default.
               </p>
-            )}
+            </fieldset>
+            <div className="flex items-center gap-3">
+              <Button onClick={handlePlan} disabled={!planEnabled || planning}>
+                {planning ? "Planning…" : "Plan"}
+              </Button>
+              {!planEnabled && (
+                <p className="text-xs text-slate-500">
+                  Pick at least one value per axis to plan a sweep.
+                </p>
+              )}
+            </div>
           </div>
         </CardContent>
       </Card>

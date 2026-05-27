@@ -170,7 +170,11 @@ def _stub_cell_runner_module(monkeypatch):
             stage_timings_ms={"retrieve": 1.0},
         )
 
-    monkeypatch.setattr(sweeps_api, "_build_cell_runner", lambda dataset_id: fake_runner)
+    monkeypatch.setattr(
+        sweeps_api,
+        "_build_cell_runner",
+        lambda dataset_id, judge=None: fake_runner,
+    )
 
 
 def test_run_sweep_drives_cells_to_done(db, monkeypatch):
@@ -205,6 +209,158 @@ def test_cancel_sweep_sets_status(db):
 
     refreshed = client.get(f"/sweeps/{sweep['id']}").json()
     assert refreshed["status"] == "cancelling"
+
+
+# Slice 22: judge override --------------------------------------------------
+
+
+def test_plan_accepts_optional_judge_field(db):
+    """The planner ignores ``judge`` per the spec, but the field must be
+    accepted on the request body so the React side can send it on Plan."""
+    ds_id = _make_dataset(db)
+    client = TestClient(create_app())
+
+    r = client.post(
+        f"/datasets/{ds_id}/sweeps/plan",
+        json={"axes": _axes(), "judge": "openai:gpt-4o-mini"},
+    )
+    assert r.status_code == 200, r.text
+    # Plan output stays unchanged — judge is a sweep-row concern.
+    assert r.json()["total_cells"] == 2
+
+
+def test_create_sweep_persists_judge(db):
+    ds_id = _make_dataset(db)
+    client = TestClient(create_app())
+
+    r = client.post(
+        f"/datasets/{ds_id}/sweeps",
+        json={"axes": _axes(), "judge": "openai:gpt-4o-mini"},
+    )
+    assert r.status_code == 200, r.text
+    sweep = r.json()
+    assert sweep["judge"] == "openai:gpt-4o-mini"
+
+    refreshed = client.get(f"/sweeps/{sweep['id']}").json()
+    assert refreshed["judge"] == "openai:gpt-4o-mini"
+
+
+def test_create_sweep_without_judge_round_trips_null(db):
+    ds_id = _make_dataset(db)
+    client = TestClient(create_app())
+
+    sweep = client.post(
+        f"/datasets/{ds_id}/sweeps", json={"axes": _axes()}
+    ).json()
+    assert sweep["judge"] is None
+    assert client.get(f"/sweeps/{sweep['id']}").json()["judge"] is None
+
+
+def test_cell_runner_forwards_sweep_judge_to_eval(db, monkeypatch):
+    """The slice-22 contract: ``_build_cell_runner(dataset_id, judge)``
+    threads the judge through every EvalRunRequest it builds.
+    """
+    from benchrag.api import evals as evals_api
+    from benchrag.api import sweeps as sweeps_api
+    from benchrag.evals.results import EvalResultRow
+
+    captured: list[evals_api.EvalRunRequest] = []
+
+    def fake_run_eval(dataset_id, req):
+        captured.append(req)
+        row = EvalResultRow(
+            id=1,
+            dataset_id=dataset_id,
+            dimension="qa",
+            parser=req.parser or "docling",
+            chunker=req.chunker or "structure:{}",
+            embedder=req.embedder or "bge:BAAI/bge-small-en-v1.5",
+            retriever=req.retriever,
+            generator=req.generator or "ollama:qwen2.5:7b-instruct",
+            vector_store=req.vector_store or "local_qdrant",
+            sample_count=1,
+            recall_at_k=1.0,
+            mrr=1.0,
+            ndcg_at_k=1.0,
+            faithfulness=1.0,
+            answer_relevancy=1.0,
+            citation_accuracy=1.0,
+            stage_p50_ms={"retrieve": 5.0},
+            stage_p95_ms={"retrieve": 5.0},
+            total_cost_usd=0.0,
+            judge_model=req.judge or "",
+            judge_bias_flag=False,
+            sample_trace_id=None,
+            created_at=0.0,
+            connection_score=None,
+            claim_score=None,
+        )
+        return evals_api._to_response(row)
+
+    monkeypatch.setattr(evals_api, "run_eval", fake_run_eval)
+
+    # Cell shape the runner expects.
+    from benchrag.sweep.service import QueryCellRow
+
+    cell = QueryCellRow(
+        id=1,
+        sweep_id=1,
+        parser="docling",
+        chunker="structure:{}",
+        embedder="bge:BAAI/bge-small-en-v1.5",
+        vector_store="local_qdrant",
+        retriever="dense",
+        generator="ollama:qwen2.5:7b-instruct",
+        content_hash="abc",
+        status="queued",
+        created_at=0.0,
+    )
+
+    runner_with_judge = sweeps_api._build_cell_runner(
+        dataset_id=42, judge="openai:gpt-4o-mini"
+    )
+    runner_with_judge(cell, emit_stage=lambda *a, **k: None)
+    assert captured[-1].judge == "openai:gpt-4o-mini"
+
+    runner_default = sweeps_api._build_cell_runner(dataset_id=42, judge=None)
+    runner_default(cell, emit_stage=lambda *a, **k: None)
+    assert captured[-1].judge is None
+
+
+def test_run_sweep_with_explicit_judge_uses_it(db, monkeypatch):
+    """End-to-end: create a sweep with a judge, run it through the fake
+    runner, and confirm the judge is read off the sweep row."""
+    from benchrag.api import sweeps as sweeps_api
+    from benchrag.sweep.executor import CellResult
+
+    seen_judges: list[str | None] = []
+
+    def fake_builder(dataset_id, judge):
+        seen_judges.append(judge)
+
+        def fake_runner(cell, *, emit_stage):
+            return CellResult(
+                qa_score=0.5,
+                connection_score=None,
+                claim_score=None,
+                total_latency_ms=2.0,
+                cost_usd=0.0,
+                stage_timings_ms={},
+            )
+
+        return fake_runner
+
+    monkeypatch.setattr(sweeps_api, "_build_cell_runner", fake_builder)
+
+    ds_id = _make_dataset(db)
+    client = TestClient(create_app())
+    sweep = client.post(
+        f"/datasets/{ds_id}/sweeps",
+        json={"axes": _axes(), "judge": "openai:gpt-4o-mini"},
+    ).json()
+    r = client.post(f"/sweeps/{sweep['id']}/run")
+    assert r.status_code == 200, r.text
+    assert seen_judges == ["openai:gpt-4o-mini"]
 
 
 def test_events_stream_emits_lifecycle_events(db, monkeypatch):

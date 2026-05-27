@@ -310,6 +310,9 @@ export type SweepRow = {
   created_at: number;
   started_at: number | null;
   completed_at: number | null;
+  // Slice 22: optional judge override; ``null`` falls back to the API's
+  // default judge (``ollama:qwen2.5:14b-instruct``).
+  judge: string | null;
 };
 
 // Slice 13: per-cell row inside one sweep. ``status`` advances through
@@ -528,16 +531,27 @@ export const api = {
       method: "POST",
       jsonBody: { claim, ...opts },
     }),
-  // Slice 12: sweep planner + confirm-and-run.
-  planSweep: (datasetId: number, axes: SweepAxes) =>
+  // Slice 12: sweep planner + confirm-and-run. Slice 22: optional
+  // ``judge`` round-trips on both endpoints — the planner ignores it
+  // but the persisted sweep row carries it so the executor can forward
+  // it to every eval call.
+  planSweep: (
+    datasetId: number,
+    axes: SweepAxes,
+    judge: string | null = null,
+  ) =>
     request<SweepPlan>(`/datasets/${datasetId}/sweeps/plan`, {
       method: "POST",
-      jsonBody: { axes },
+      jsonBody: { axes, judge },
     }),
-  createSweep: (datasetId: number, axes: SweepAxes) =>
+  createSweep: (
+    datasetId: number,
+    axes: SweepAxes,
+    judge: string | null = null,
+  ) =>
     request<SweepRow>(`/datasets/${datasetId}/sweeps`, {
       method: "POST",
-      jsonBody: { axes },
+      jsonBody: { axes, judge },
     }),
   listSweeps: (datasetId: number) =>
     request<SweepRow[]>(`/datasets/${datasetId}/sweeps`),

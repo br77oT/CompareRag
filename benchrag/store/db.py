@@ -261,6 +261,18 @@ MIGRATIONS: list[tuple[str, str]] = [
         ALTER TABLE eval_results ADD COLUMN claim_score      REAL;
         """,
     ),
+    (
+        "0016_sweeps_add_judge",
+        # Slice 22: optional judge override per sweep. ``NULL`` keeps
+        # the existing behaviour (cell runner falls back to
+        # ``DEFAULT_JUDGE_ID``). Lets operators pick a judge that's
+        # actually available locally, or deliberately match the judge
+        # family to the generator family to exercise the slice-09
+        # ⚠ judge-bias flag.
+        """
+        ALTER TABLE sweeps ADD COLUMN judge TEXT;
+        """,
+    ),
 ]
 
 

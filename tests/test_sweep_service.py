@@ -129,3 +129,26 @@ def test_query_cells_round_trip_content_hash(db):
     sweep = create_sweep_from_plan(db, plan)
     cells = list_query_cells(db, sweep.id)
     assert all(c.content_hash == "abc123" for c in cells)
+
+
+# Slice 22: optional judge override per sweep --------------------------------
+
+
+def test_create_sweep_persists_judge_when_provided(db):
+    ds_id = _make_dataset(db)
+    plan = _plan(ds_id)
+    sweep = create_sweep_from_plan(
+        db, plan, judge="ollama:qwen2.5:7b-instruct"
+    )
+    assert sweep.judge == "ollama:qwen2.5:7b-instruct"
+
+    fetched = get_sweep(db, sweep.id)
+    assert fetched.judge == "ollama:qwen2.5:7b-instruct"
+
+
+def test_create_sweep_defaults_judge_to_none(db):
+    ds_id = _make_dataset(db)
+    plan = _plan(ds_id)
+    sweep = create_sweep_from_plan(db, plan)
+    assert sweep.judge is None
+    assert get_sweep(db, sweep.id).judge is None

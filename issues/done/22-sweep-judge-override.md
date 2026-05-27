@@ -1,6 +1,6 @@
 # 22 — Sweep executor should accept a `judge` override
 
-**Status:** in-progress
+**Status:** done
 **Type:** AFK
 
 ## What to build
@@ -46,17 +46,17 @@ Decisions.
 
 ## Acceptance criteria
 
-- [ ] `Sweep` SQLite row gains a nullable `judge` column (migration
+- [x] `Sweep` SQLite row gains a nullable `judge` column (migration
       ships with this slice)
-- [ ] `POST /datasets/{id}/sweeps/plan` and `POST /datasets/{id}/sweeps`
+- [x] `POST /datasets/{id}/sweeps/plan` and `POST /datasets/{id}/sweeps`
       accept an optional `judge` and the latter persists it on the row
-- [ ] Cell runner forwards the sweep's `judge` into every
+- [x] Cell runner forwards the sweep's `judge` into every
       `EvalRunRequest`; `None` falls back to `DEFAULT_JUDGE_ID`
-- [ ] React Sweep page renders a Judge select; selection round-trips
+- [x] React Sweep page renders a Judge select; selection round-trips
       via the API
-- [ ] Unit test for the cell runner: judge propagates from sweep row
+- [x] Unit test for the cell runner: judge propagates from sweep row
       to `EvalRunRequest`
-- [ ] Smoke test for the sweep create + run path with an explicit judge
+- [x] Smoke test for the sweep create + run path with an explicit judge
 
 ## Blocked by
 

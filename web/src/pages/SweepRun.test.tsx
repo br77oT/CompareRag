@@ -25,6 +25,7 @@ const sweepFixture: SweepRow = {
   created_at: 1,
   started_at: null,
   completed_at: null,
+  judge: null,
 };
 
 function cellFixture(overrides: Partial<QueryCell> = {}): QueryCell {

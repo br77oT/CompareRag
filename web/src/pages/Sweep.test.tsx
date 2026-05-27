@@ -154,6 +154,7 @@ describe("Sweep page", () => {
       created_at: 0,
       started_at: null,
       completed_at: null,
+      judge: null,
     });
     const onCreated = vi.fn();
 
@@ -185,6 +186,65 @@ describe("Sweep page", () => {
     );
     fireEvent.click(embedderBox);
     expect(screen.getByRole("button", { name: /^plan$/i })).toBeDisabled();
+  });
+
+  it("round-trips a chosen judge through plan + createSweep", async () => {
+    const planMock = vi.spyOn(api, "planSweep").mockResolvedValue(fakePlan());
+    const createMock = vi.spyOn(api, "createSweep").mockResolvedValue({
+      id: 99,
+      dataset_id: dataset.id,
+      status: "queued",
+      estimate_runtime_ms: 1,
+      estimate_cost_usd: 0,
+      axes: fakePlan().axes,
+      created_at: 0,
+      started_at: null,
+      completed_at: null,
+      judge: "ollama:qwen2.5:7b-instruct",
+    });
+    // Judge select is populated from /generators — same list the
+    // generator axis uses.
+    render(<Sweep dataset={dataset} onSweepCreated={() => {}} />);
+    fireEvent.click(await screen.findByLabelText(/^retriever: dense$/i));
+
+    const judgeSelect = await screen.findByLabelText(/^judge$/i);
+    fireEvent.change(judgeSelect, {
+      target: { value: "ollama:qwen2.5:7b-instruct" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /^plan$/i }));
+    await waitFor(() => expect(planMock).toHaveBeenCalledTimes(1));
+    expect(planMock.mock.calls[0][2]).toBe("ollama:qwen2.5:7b-instruct");
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /confirm and run/i }),
+    );
+    await waitFor(() => expect(createMock).toHaveBeenCalledTimes(1));
+    expect(createMock.mock.calls[0][2]).toBe("ollama:qwen2.5:7b-instruct");
+  });
+
+  it("defaults the judge select to 'default judge' (null)", async () => {
+    const createMock = vi.spyOn(api, "createSweep").mockResolvedValue({
+      id: 100,
+      dataset_id: dataset.id,
+      status: "queued",
+      estimate_runtime_ms: 1,
+      estimate_cost_usd: 0,
+      axes: fakePlan().axes,
+      created_at: 0,
+      started_at: null,
+      completed_at: null,
+      judge: null,
+    });
+    vi.spyOn(api, "planSweep").mockResolvedValue(fakePlan());
+    render(<Sweep dataset={dataset} onSweepCreated={() => {}} />);
+    fireEvent.click(await screen.findByLabelText(/^retriever: dense$/i));
+    fireEvent.click(screen.getByRole("button", { name: /^plan$/i }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /confirm and run/i }),
+    );
+    await waitFor(() => expect(createMock).toHaveBeenCalledTimes(1));
+    expect(createMock.mock.calls[0][2]).toBeNull();
   });
 
   it("highlights the cached-vs-new ingestion breakdown when the dataset already has runs", async () => {
