@@ -28,11 +28,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import random
 import threading
+import traceback
 import uuid
 from pathlib import Path
 from typing import AsyncIterator
+
+logger = logging.getLogger(__name__)
 
 from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import StreamingResponse
@@ -416,14 +420,31 @@ def _spawn_synth_all(
     """
 
     def _target() -> None:
-        _run_synth_all(
-            dataset_id=dataset_id,
-            dataset_name=dataset_name,
-            job_id=job_id,
-            n=n,
-            seed=seed,
-        )
+        try:
+            _run_synth_all(
+                dataset_id=dataset_id,
+                dataset_name=dataset_name,
+                job_id=job_id,
+                n=n,
+                seed=seed,
+            )
+        except Exception as exc:  # noqa: BLE001 — never let the thread die silently
+            # Belt-and-braces: any unhandled exception bubbles up here
+            # and surfaces to the UI via the bus. Without this, a bug
+            # in the orchestrator leaves the operator staring at a
+            # forever-"Starting…" button.
+            logger.exception("synth-all thread %s crashed", job_id)
+            event_bus().publish(
+                job_id=job_id,
+                event={
+                    "type": "synth_error",
+                    "dimension": None,
+                    "message": f"{type(exc).__name__}: {exc}",
+                    "traceback": traceback.format_exc(),
+                },
+            )
 
+    logger.info("spawning synth-all thread for job %s (dataset=%s, n=%s)", job_id, dataset_id, n)
     thread = threading.Thread(
         target=_target, name=f"synth-all-{job_id}", daemon=True
     )
@@ -446,25 +467,21 @@ def _run_synth_all(
     fatal failure).
     """
     bus = event_bus()
+    logger.info("synth-all job %s starting (dataset=%s, n=%s)", job_id, dataset_id, n)
     try:
         chunks = _load_corpus_chunks(dataset_id)
-    except NoDoneIngestionError as exc:
+    except Exception as exc:  # noqa: BLE001 — catch QdrantClient / network errors too
+        # NoDoneIngestionError / ValueError / VectorStoreError are the
+        # *expected* shapes; we deliberately swallow anything else here
+        # so a Qdrant outage or driver bug shows up in the UI rather
+        # than the thread dying mid-poll.
+        logger.exception("synth-all %s could not load corpus chunks", job_id)
         bus.publish(
             job_id=job_id,
             event={
                 "type": "synth_error",
                 "dimension": None,
-                "message": str(exc),
-            },
-        )
-        return
-    except (ValueError, VectorStoreError) as exc:
-        bus.publish(
-            job_id=job_id,
-            event={
-                "type": "synth_error",
-                "dimension": None,
-                "message": str(exc),
+                "message": f"could not load corpus chunks: {type(exc).__name__}: {exc}",
             },
         )
         return
