@@ -40,6 +40,10 @@ describe("App rail + global dataset selection", () => {
   beforeEach(() => {
     window.localStorage.clear();
     document.title = "";
+    // Reset jsdom history so a previous test's pushState (e.g.
+    // "/sweep?dataset=7") doesn't bleed into the next render and
+    // skip past the Datasets landing page.
+    window.history.replaceState({}, "", "/");
   });
   afterEach(() => {
     globalThis.fetch = originalFetch;
@@ -130,6 +134,62 @@ describe("App rail + global dataset selection", () => {
 
     await screen.findByRole("heading", { level: 1, name: /^chat$/i });
     expect(rail().getByRole("button", { name: /^chat$/i })).not.toBeDisabled();
+  });
+
+  it("deep-links from /goldens?dataset=7 restore both the view and the selection", async () => {
+    // No localStorage — the URL alone is the source of truth.
+    window.history.replaceState({}, "", "/goldens?dataset=7");
+    mockFetch((url) => {
+      if (url === "/api/datasets") return [dataset];
+      if (url.match(/\/api\/datasets\/\d+\/ingestions$/)) return [doneRun];
+      if (url.match(/\/api\/datasets\/\d+\/results$/)) return [];
+      if (url.match(/\/api\/datasets\/\d+\/goldens\//)) return [];
+      return [];
+    });
+    render(<App />);
+
+    // Lands on Goldens (not bounced to /datasets) and shows the chip.
+    await screen.findByRole("heading", { level: 1, name: /^goldens$/i });
+    expect(screen.getByLabelText(/^current dataset$/i)).toHaveTextContent(
+      /transformers-papers/,
+    );
+  });
+
+  it("URL query param takes precedence over a stale localStorage selection", async () => {
+    // localStorage says dataset 99 (long gone); URL says dataset 7.
+    window.localStorage.setItem("benchrag.dataset.selected", "99");
+    window.history.replaceState({}, "", "/ingest?dataset=7");
+    mockFetch((url) => {
+      if (url === "/api/datasets") return [dataset];
+      if (url.match(/\/api\/datasets\/\d+\/ingestions$/)) return [doneRun];
+      return [];
+    });
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: /^ingest$/i });
+    expect(screen.getByLabelText(/^current dataset$/i)).toHaveTextContent(
+      /transformers-papers/,
+    );
+  });
+
+  it("navigating dataset-scoped pages updates the URL with ?dataset=N", async () => {
+    window.localStorage.setItem("benchrag.dataset.selected", "7");
+    mockFetch((url) => {
+      if (url === "/api/datasets") return [dataset];
+      if (url.match(/\/api\/datasets\/\d+\/ingestions$/)) return [doneRun];
+      return [];
+    });
+    render(<App />);
+    const goldens = await waitFor(() => {
+      const btn = rail().getByRole("button", { name: /^goldens$/i });
+      expect(btn).not.toBeDisabled();
+      return btn;
+    });
+    fireEvent.click(goldens);
+
+    await screen.findByRole("heading", { level: 1, name: /^goldens$/i });
+    expect(window.location.pathname).toBe("/goldens");
+    expect(window.location.search).toBe("?dataset=7");
   });
 
   it("restores the selected dataset from localStorage on boot", async () => {

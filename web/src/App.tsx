@@ -42,44 +42,79 @@ type View =
 const DATASET_KEY = "benchrag.dataset.selected";
 
 // ---- URL <-> View mapping --------------------------------------------------
-// Path-based routing. The selected dataset is *not* in the URL — it lives in
-// localStorage so deep-links work across reloads without leaking ids into
-// shared URLs. Dataset-scoped pages redirect to /datasets when no dataset is
-// selected.
-function viewToPath(view: View): string {
-  switch (view.kind) {
-    case "datasets":
-      return "/datasets";
-    case "ingest":
-      return "/ingest";
-    case "goldens":
-      return "/goldens";
-    case "leaderboard":
-      return "/leaderboard";
-    case "sweep":
-      return "/sweep";
-    case "sweep_run":
-      return `/sweep/${view.sweepId}`;
-    case "chat":
-      return "/chat";
-    case "trace":
-      return `/trace/${view.traceId}`;
+// Path-based routing for the view, ``?dataset=N`` query param for the
+// global dataset selection. The query lets you bookmark + share a URL
+// like ``/goldens?dataset=7`` and land back exactly where you were —
+// reloading the page restores both the view *and* the selected dataset
+// without having to re-pick from the Datasets list. localStorage is
+// still the fallback when no query param is present (preserves the
+// "click around without thinking about URLs" UX from slice-19).
+//
+// ``/datasets`` (the list) and ``/trace/...`` (globally addressable by
+// trace id) deliberately omit the dataset param — it'd be misleading.
+
+const DATASET_SCOPED_VIEW_KINDS: ReadonlyArray<ViewKind> = [
+  "ingest",
+  "goldens",
+  "leaderboard",
+  "sweep",
+  "chat",
+];
+
+function isDatasetScopedView(view: View): boolean {
+  if (view.kind === "sweep_run") return true;
+  return DATASET_SCOPED_VIEW_KINDS.includes(view.kind as ViewKind);
+}
+
+function viewToPath(view: View, datasetId: number | null): string {
+  const base = (() => {
+    switch (view.kind) {
+      case "datasets":
+        return "/datasets";
+      case "ingest":
+        return "/ingest";
+      case "goldens":
+        return "/goldens";
+      case "leaderboard":
+        return "/leaderboard";
+      case "sweep":
+        return "/sweep";
+      case "sweep_run":
+        return `/sweep/${view.sweepId}`;
+      case "chat":
+        return "/chat";
+      case "trace":
+        return `/trace/${view.traceId}`;
+    }
+  })();
+  if (datasetId !== null && isDatasetScopedView(view)) {
+    return `${base}?dataset=${datasetId}`;
   }
+  return base;
 }
 
 function pathToView(path: string): View {
-  if (path === "/" || path === "/datasets") return { kind: "datasets" };
-  if (path === "/ingest") return { kind: "ingest" };
-  if (path === "/goldens") return { kind: "goldens" };
-  if (path === "/leaderboard") return { kind: "leaderboard" };
-  if (path === "/sweep") return { kind: "sweep" };
-  if (path === "/chat") return { kind: "chat" };
-  const sweepRun = path.match(/^\/sweep\/(\d+)$/);
+  // Strip any query/hash so route matching only sees the pathname.
+  const bare = path.split("?")[0].split("#")[0];
+  if (bare === "/" || bare === "/datasets") return { kind: "datasets" };
+  if (bare === "/ingest") return { kind: "ingest" };
+  if (bare === "/goldens") return { kind: "goldens" };
+  if (bare === "/leaderboard") return { kind: "leaderboard" };
+  if (bare === "/sweep") return { kind: "sweep" };
+  if (bare === "/chat") return { kind: "chat" };
+  const sweepRun = bare.match(/^\/sweep\/(\d+)$/);
   if (sweepRun) return { kind: "sweep_run", sweepId: Number(sweepRun[1]) };
-  const trace = path.match(/^\/trace\/(\d+)$/);
+  const trace = bare.match(/^\/trace\/(\d+)$/);
   if (trace) return { kind: "trace", traceId: Number(trace[1]) };
-  // Unknown path → land on Datasets.
   return { kind: "datasets" };
+}
+
+function datasetIdFromSearch(search: string): number | null {
+  const params = new URLSearchParams(search);
+  const raw = params.get("dataset");
+  if (!raw) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
 }
 
 function readInitialView(): View {
@@ -87,40 +122,25 @@ function readInitialView(): View {
   return pathToView(window.location.pathname);
 }
 
+function readInitialDatasetId(): number | null {
+  if (typeof window === "undefined") return null;
+  // URL wins over localStorage so deep-links override the last session's
+  // pick — sharing a link with a friend shouldn't snap them back to
+  // whatever dataset *they* last had selected.
+  const fromUrl = datasetIdFromSearch(window.location.search);
+  if (fromUrl !== null) return fromUrl;
+  const raw = window.localStorage.getItem(DATASET_KEY);
+  if (!raw) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
 export function App() {
-  const [view, setViewRaw] = useState<View>(readInitialView);
-
-  // Wrap setView so every state change syncs the URL via pushState. The
-  // empty/duplicate-path guard avoids stacking identical history entries
-  // (e.g. setView called from inside a useEffect that fired on the same
-  // render).
-  function setView(next: View) {
-    setViewRaw(next);
-    if (typeof window === "undefined") return;
-    const path = viewToPath(next);
-    if (window.location.pathname !== path) {
-      window.history.pushState({}, "", path);
-    }
-  }
-
-  // Browser back / forward → re-derive view from the new pathname.
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    function onPop() {
-      setViewRaw(pathToView(window.location.pathname));
-    }
-    window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
-  }, []);
+  const [view, setView] = useState<View>(readInitialView);
   const [datasets, setDatasets] = useState<Dataset[]>([]);
+  const [datasetsLoaded, setDatasetsLoaded] = useState(false);
   const [selectedDatasetId, setSelectedDatasetId] = useState<number | null>(
-    () => {
-      if (typeof window === "undefined") return null;
-      const raw = window.localStorage.getItem(DATASET_KEY);
-      if (!raw) return null;
-      const n = Number(raw);
-      return Number.isFinite(n) ? n : null;
-    },
+    readInitialDatasetId,
   );
   const [ingestions, setIngestions] = useState<IngestionRun[]>([]);
   const [lastTraceId, setLastTraceId] = useState<number | null>(null);
@@ -130,12 +150,41 @@ export function App() {
       ? null
       : datasets.find((d) => d.id === selectedDatasetId) ?? null;
 
+  // Keep window.location in lock-step with (view, selectedDatasetId).
+  // A single effect drives the URL so there's no risk of setView and a
+  // setSelectedDatasetId call racing each other to pushState.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const target = viewToPath(view, selectedDatasetId);
+    const current = window.location.pathname + window.location.search;
+    if (current !== target) {
+      window.history.pushState({}, "", target);
+    }
+  }, [view, selectedDatasetId]);
+
+  // Browser back / forward → re-derive both pieces from the URL.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    function onPop() {
+      setView(pathToView(window.location.pathname));
+      const fromUrl = datasetIdFromSearch(window.location.search);
+      // popstate may land on a non-scoped view (/datasets, /trace) with
+      // no ?dataset param — leave the in-memory selection alone there
+      // so navigating back from /trace doesn't clobber it.
+      if (fromUrl !== null) setSelectedDatasetId(fromUrl);
+    }
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
   useEffect(() => {
     void (async () => {
       try {
         setDatasets(await api.listDatasets());
       } catch {
         setDatasets([]);
+      } finally {
+        setDatasetsLoaded(true);
       }
     })();
   }, []);
@@ -169,25 +218,19 @@ export function App() {
     }
   }, [datasets, selectedDatasetId]);
 
-  // Deep-link guard: refreshing on /ingest /goldens /chat /etc with no
-  // dataset selected lands on a blank page (the conditional render below
-  // gates on selectedDataset). Redirect to /datasets instead.
+  // Deep-link guard: refreshing on /goldens?dataset=7 with no matching
+  // dataset row lands on a blank page (the conditional render below
+  // gates on selectedDataset). Redirect to /datasets instead — but
+  // *only after* the datasets list has loaded, otherwise we'd race
+  // against the URL-restored selection and bounce a legitimate
+  // deep-link back to /datasets.
   useEffect(() => {
+    if (!datasetsLoaded) return;
     if (selectedDataset !== null) return;
-    const datasetScoped: ViewKind[] = [
-      "ingest",
-      "goldens",
-      "leaderboard",
-      "sweep",
-      "chat",
-    ];
-    if (
-      view.kind === "sweep_run" ||
-      datasetScoped.includes(view.kind as ViewKind)
-    ) {
+    if (isDatasetScopedView(view)) {
       setView({ kind: "datasets" });
     }
-  }, [view, selectedDataset]);
+  }, [view, selectedDataset, datasetsLoaded]);
 
   const hasDoneIngestion = ingestions.some((r) => r.status === "done");
 
