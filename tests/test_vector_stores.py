@@ -301,6 +301,19 @@ def test_local_qdrant_delete_collection_noop_when_missing():
     assert fake.deleted == []
 
 
+def test_local_qdrant_collection_exists_true_when_present():
+    fake = _FakeQdrantClient()
+    fake.collections["col"] = {}
+    store = LocalQdrantStore(url="http://localhost:6333", _client=fake)
+    assert store.collection_exists("col") is True
+
+
+def test_local_qdrant_collection_exists_false_when_missing():
+    fake = _FakeQdrantClient()
+    store = LocalQdrantStore(url="http://localhost:6333", _client=fake)
+    assert store.collection_exists("col") is False
+
+
 # ---------------------------------------------------------------- QdrantCloudStore
 
 
@@ -571,6 +584,32 @@ def test_pinecone_delete_collection_calls_api():
     store = PineconeStore(api_key="k", environment="us-east-1-aws", client=client)
     store.delete_collection("dataset_7__abc")
     assert deleted == ["/indexes/dataset-7--abc"]
+
+
+def test_pinecone_collection_exists_true_when_describe_200():
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "GET" and req.url.path == "/indexes/dataset-7--abc":
+            return httpx.Response(200, json=_pinecone_create_response("dataset-7--abc"))
+        return httpx.Response(500)
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handler), base_url="https://api.pinecone.io"
+    )
+    store = PineconeStore(api_key="k", environment="us-east-1-aws", client=client)
+    assert store.collection_exists("dataset_7__abc") is True
+
+
+def test_pinecone_collection_exists_false_when_describe_404():
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "GET" and req.url.path == "/indexes/dataset-7--abc":
+            return httpx.Response(404, json={"error": "not found"})
+        return httpx.Response(500)
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handler), base_url="https://api.pinecone.io"
+    )
+    store = PineconeStore(api_key="k", environment="us-east-1-aws", client=client)
+    assert store.collection_exists("dataset_7__abc") is False
 
 
 def test_pinecone_delete_collection_404_is_noop():

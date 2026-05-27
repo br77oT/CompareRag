@@ -88,6 +88,9 @@ class FakeVectorStore:
     def native_collection_name(self, name: str) -> str:
         return name
 
+    def collection_exists(self, name: str) -> bool:
+        return name in self.upserted
+
     def ensure_collection(self, name, dim):
         self.upserted.setdefault(name, {"dim": dim, "chunks": [], "sparse": []})
 
@@ -600,6 +603,37 @@ def test_second_ingest_same_tuple_is_cached(db, monkeypatch, tmp_path):
     assert second["collection"] == first["collection"]
     # No additional upserts on the cached path.
     assert sum(len(v["chunks"]) for v in upserted.values()) == first_chunks
+
+
+def test_second_ingest_reembed_when_collection_drifted(db, monkeypatch, tmp_path):
+    """Issue 21: SQLite row says cached but the collection was wiped out
+    from underneath — /ingest must re-embed and return ``cached: False``
+    instead of handing back a 200 that the next /query will 404 against.
+    """
+    pdf = tmp_path / "fake.pdf"
+    pdf.write_text("stub")
+    upserted = _install_pipeline_fakes(monkeypatch, retrieved_hits=[])
+
+    client = TestClient(create_app())
+    r = client.post("/datasets", json={"name": "ds", "corpus_path": str(tmp_path)})
+    ds_id = r.json()["id"]
+
+    body_args = {"path": str(pdf), "embedder": "bge:BAAI/bge-small-en-v1.5"}
+    first = client.post(f"/datasets/{ds_id}/ingest", json=body_args).json()
+    assert first["cached"] is False
+    collection = first["collection"]
+
+    # Simulate the vector store losing the collection between ingests
+    # (container reset, manual delete, etc.) while the SQLite row stays.
+    store = upserted.for_store("local_qdrant")
+    del store.upserted[collection]
+
+    second = client.post(f"/datasets/{ds_id}/ingest", json=body_args).json()
+    assert second["cached"] is False
+    assert second["collection"] == collection
+    # The drifted collection was re-created + re-embedded.
+    assert collection in store.upserted
+    assert len(store.upserted[collection]["chunks"]) >= 1
 
 
 def test_different_chunker_produces_different_collection(

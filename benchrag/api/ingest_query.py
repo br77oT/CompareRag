@@ -20,6 +20,7 @@ latest done IngestionRun) to pick the right collection.
 from __future__ import annotations
 
 import functools
+import logging
 import time
 from typing import Callable, Literal
 
@@ -68,6 +69,8 @@ from benchrag.traces.tracer import Tracer
 from benchrag.vectorstore import VectorStore, VectorStoreError, VectorStoreRegistry
 
 router = APIRouter(prefix="/datasets")
+
+logger = logging.getLogger(__name__)
 
 
 DEFAULT_PARSER = "docling"
@@ -328,9 +331,17 @@ def ingest(dataset_id: int, req: IngestRequest) -> IngestResponse:
     _require_dataset(dataset_id)
     parser, chunker_id, embedder_id, vector_store_id = _resolve_ingest_config(req)
 
+    try:
+        store = _vector_store_for_id(vector_store_id)
+    except VectorStoreError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     # Cache hit? Same (parser, chunker, embedder, vector_store) tuple
     # already done -> reuse the existing collection and skip the parse +
-    # chunk + embed work.
+    # chunk + embed work. Issue 21: also verify the collection is still
+    # on the live store. If the SQLite row outlived the collection
+    # (container wipe, manual drop), fall through to re-ingest so the
+    # next /query doesn't 404.
     cached = find_done_run(
         connect(),
         dataset_id=dataset_id,
@@ -339,7 +350,7 @@ def ingest(dataset_id: int, req: IngestRequest) -> IngestResponse:
         embedder_id=embedder_id,
         vector_store_id=vector_store_id,
     )
-    if cached is not None:
+    if cached is not None and store.collection_exists(cached.collection_name):
         return IngestResponse(
             chunks_ingested=cached.chunks_ingested,
             collection=cached.collection_name,
@@ -348,6 +359,15 @@ def ingest(dataset_id: int, req: IngestRequest) -> IngestResponse:
             embedder=embedder_id,
             vector_store=vector_store_id,
             cached=True,
+        )
+    if cached is not None:
+        logger.warning(
+            "ingest cache drift: IngestionRun %d for dataset %d points at "
+            "collection %r which is missing from %s; re-ingesting",
+            cached.id,
+            dataset_id,
+            cached.collection_name,
+            vector_store_id,
         )
 
     try:
@@ -360,11 +380,6 @@ def ingest(dataset_id: int, req: IngestRequest) -> IngestResponse:
     try:
         chunker = _chunker_for_id(chunker_id)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    try:
-        store = _vector_store_for_id(vector_store_id)
-    except VectorStoreError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     collection = collection_name_for_config(

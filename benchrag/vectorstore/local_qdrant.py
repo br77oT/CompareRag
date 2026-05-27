@@ -58,6 +58,17 @@ class LocalQdrantStore:
 
     # ----------------------------------------------------------------- methods
 
+    def collection_exists(self, collection: str) -> bool:
+        """True iff the native collection is present on the server.
+
+        Used by ``/ingest`` to detect drift between the SQLite
+        ``IngestionRun`` cache and the live vector store (e.g. the
+        operator wiped the Qdrant volume but kept the metadata DB).
+        """
+        client = self._client()
+        existing = {c.name for c in client.get_collections().collections}
+        return self.native_collection_name(collection) in existing
+
     def ensure_collection(self, collection: str, dimension: int) -> None:
         from qdrant_client.http.models import (
             Distance,

@@ -125,6 +125,15 @@ class PineconeStore:
 
     # ----------------------------------------------------------------- methods
 
+    def collection_exists(self, collection: str) -> bool:
+        """True iff the native index exists on Pinecone.
+
+        Wraps the control-plane describe (single GET); 404 from describe
+        means the index has been dropped, anything else propagates.
+        """
+        native = self.native_collection_name(collection)
+        return self._describe(native) is not None
+
     def ensure_collection(self, collection: str, dimension: int) -> None:
         native = self.native_collection_name(collection)
         if self._describe(native) is not None:
