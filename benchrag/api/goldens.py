@@ -104,8 +104,16 @@ def _load_corpus_chunks(dataset_id: int) -> list[Chunk]:
 
     Shared by every synth helper (qa, connections, claims, and the
     orchestrator) so we don't re-derive the "which collection" logic
-    in four places. Raises :class:`NoDoneIngestionError` when no done
-    ingestion exists, :class:`ValueError` when the collection is empty.
+    in four places.
+
+    Raises:
+      * :class:`NoDoneIngestionError` when no done ingestion exists.
+      * :class:`ValueError` with a "re-ingest" hint when the SQLite row
+        points at a collection the vector store has lost (slice-21
+        already handles this on the ``/ingest`` write path; the synth
+        read path needs the same drift check or we'd surface a raw
+        ``UnexpectedResponse: 404`` from Qdrant to the operator).
+      * :class:`ValueError` when the collection exists but is empty.
     """
     runs = list_runs_for_dataset(connect(), dataset_id)
     latest_done = next((r for r in reversed(runs) if r.status == "done"), None)
@@ -115,6 +123,13 @@ def _load_corpus_chunks(dataset_id: int) -> list[Chunk]:
             "then synthesize goldens from the resulting chunks"
         )
     store = VectorStoreRegistry().build(latest_done.vector_store_id)
+    if not store.collection_exists(latest_done.collection_name):
+        raise ValueError(
+            f"ingestion run {latest_done.id} points at collection "
+            f"{latest_done.collection_name!r} but the vector store has "
+            f"lost it (Qdrant was reset, or the collection was deleted). "
+            f"Re-ingest the dataset on the Ingest page to rebuild it."
+        )
     chunks = store.list_chunks(latest_done.collection_name)
     if not chunks:
         raise ValueError(

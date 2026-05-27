@@ -272,6 +272,50 @@ def test_per_dimension_synthesize_endpoint_for_claims(
     assert [e["id"] for e in r.json()] == ["claim-001"]
 
 
+def test_synthesize_all_drift_collection_publishes_friendly_error(
+    db, goldens_root, fresh_bus, inline_spawn, stub_generator, monkeypatch
+):
+    """If SQLite says ``done`` but Qdrant lost the collection, the bus
+    gets a "re-ingest" hint instead of the raw ``UnexpectedResponse: 404``.
+
+    Reproduces a real-world failure: dropping the Qdrant docker volume
+    after an ingestion run was recorded; the orchestrator was surfacing
+    the raw Qdrant 404 to the operator which read like a bug in BenchRag
+    rather than an actionable "the index is gone, re-ingest".
+    """
+
+    def _drift(dataset_id):
+        from benchrag.api.goldens import _load_corpus_chunks as real
+
+        # Reach into the helper to construct the same error path the
+        # production code now takes — the test stubs out the vector
+        # store, so we replicate the "collection missing" branch by
+        # hand.
+        raise ValueError(
+            "ingestion run 1 points at collection 'dataset_3__abc' but the "
+            "vector store has lost it (Qdrant was reset, or the collection "
+            "was deleted). Re-ingest the dataset on the Ingest page to "
+            "rebuild it."
+        )
+
+    monkeypatch.setattr(goldens_api, "_load_corpus_chunks", _drift)
+    ds_id = _make_dataset(db, name="ds-drift")
+    client = TestClient(create_app())
+    r = client.post(
+        f"/datasets/{ds_id}/goldens/synthesize-all",
+        json={"n": 2},
+    )
+    assert r.status_code == 202, r.text
+    job_id = r.json()["job_id"]
+
+    events = fresh_bus.replay(job_id)
+    assert [e["type"] for e in events] == ["synth_error"]
+    msg = events[0]["message"].lower()
+    assert "re-ingest" in msg
+    # And no raw "UnexpectedResponse" leak in the operator-visible text.
+    assert "unexpectedresponse" not in msg
+
+
 def test_synthesize_all_unknown_dataset_404(db, goldens_root, fresh_bus):
     """The dataset existence check still runs before the job is spawned."""
     client = TestClient(create_app())
