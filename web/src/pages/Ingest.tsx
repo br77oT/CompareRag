@@ -123,7 +123,7 @@ export function Ingest({ dataset, onIngestComplete }: Props) {
   }
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6 p-6">
+    <div className="space-y-6 p-6">
       <PageHeader
         title="Ingest"
         description="Load a PDF into this dataset using a chosen chunker, embedder, and vector store. Each unique combination becomes one cached collection — running Ingest again with the same tuple is a no-op."

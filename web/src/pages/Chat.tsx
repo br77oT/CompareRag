@@ -189,7 +189,7 @@ export function Chat({ dataset, onViewTrace, onGotoIngest }: ChatProps) {
   const claimDisabled = busy || !claimText || !selectedIngestion;
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6 p-6">
+    <div className="space-y-6 p-6">
       <PageHeader
         title="Chat"
         description="Ask ad-hoc questions against a chosen ingestion, or use Compare to spot-check all four retrievers side-by-side on the same question. Every query writes a Trace you can drill into."

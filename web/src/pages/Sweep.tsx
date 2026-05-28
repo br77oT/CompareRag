@@ -160,7 +160,7 @@ export function Sweep({ dataset, onSweepCreated }: Props) {
   }
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6 p-6">
+    <div className="space-y-6 p-6">
       <PageHeader
         title="Sweep"
         description="Define a cross-product across the five RAG axes (parser × chunker × embedder × vector store × retriever × generator). The planner deduplicates ingestion and shows estimated runtime + cost before you commit."

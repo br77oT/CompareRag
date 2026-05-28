@@ -200,7 +200,7 @@ export function SweepRun({ sweepId, onBack }: Props) {
   );
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6 p-6">
+    <div className="space-y-6 p-6">
       <PageHeader
         title="Sweep run"
         description="Live executor view: per-cell status as the sweep runs, streaming progress, and cancel. Each completed cell writes a row to the Leaderboard for this dataset."

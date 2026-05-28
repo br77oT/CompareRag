@@ -246,7 +246,7 @@ export function Goldens({ dataset, onGotoIngest }: Props) {
   const hasDoneIngestion = ingestions.some((r) => r.status === "done");
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6 p-6">
+    <div className="space-y-6 p-6">
       <PageHeader
         title="Goldens"
         description="View, edit, or synthesise the golden eval entries — QA pairs, Connections, and Claims — this dataset is benchmarked against. The leaderboard's scores are computed against these."

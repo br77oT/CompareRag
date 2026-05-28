@@ -194,14 +194,14 @@ export function Leaderboard({ dataset, onViewTrace }: Props) {
 
   if (error) {
     return (
-      <div className="mx-auto max-w-6xl p-6">
+      <div className="p-6">
         <p className="text-sm text-red-600">{error}</p>
       </div>
     );
   }
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 p-6">
+    <div className="space-y-6 p-6">
       <PageHeader
         title="Leaderboard"
         description="Every eval result for this dataset, one row per approach. Sort any column, or tune the weight sliders to re-rank by your own quality / latency / cost trade-off. Click a row to see a sample trace."

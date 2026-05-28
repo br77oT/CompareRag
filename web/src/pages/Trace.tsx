@@ -37,21 +37,21 @@ export function Trace({ traceId, onBack }: Props) {
 
   if (error) {
     return (
-      <div className="mx-auto max-w-3xl p-6">
+      <div className="p-6">
         <p className="text-sm text-red-600">{error}</p>
       </div>
     );
   }
   if (!trace) {
     return (
-      <div className="mx-auto max-w-3xl p-6">
+      <div className="p-6">
         <p className="text-sm text-slate-500">Loading trace…</p>
       </div>
     );
   }
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6 p-6">
+    <div className="space-y-6 p-6">
       <PageHeader
         title={`Trace #${trace.id}`}
         description="Forensics for one query: per-stage timings, retrieval scores, the assembled prompt, the answer, and the USD cost. Linked from Chat answers and Leaderboard rows."

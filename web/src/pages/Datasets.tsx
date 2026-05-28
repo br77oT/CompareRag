@@ -60,7 +60,7 @@ export function Datasets({ onSelect, selectedDatasetId }: Props) {
   }
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6 p-6">
+    <div className="space-y-6 p-6">
       <PageHeader
         title="Datasets"
         description="Create and manage the corpora and golden eval data each benchmark runs against. Selecting one becomes the global context for Ingest, Goldens, Chat, Sweep, and Leaderboard."
