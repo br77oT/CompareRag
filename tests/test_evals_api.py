@@ -256,3 +256,109 @@ def test_judge_bias_flag_false_when_judge_family_differs(db, monkeypatch, tmp_pa
     assert r.status_code == 200, r.text
     # Default generator is ollama, judge is anthropic -> no bias flag.
     assert r.json()["judge_bias_flag"] is False
+
+
+def test_run_eval_stream_publishes_lifecycle_and_sse_replays_it(
+    db, monkeypatch, tmp_path
+):
+    """``/evals/run-stream`` + ``/evals/run-stream/{job_id}/events`` mirrors
+    the slice-23 synth pattern: POST returns a ``job_id``, the eval runs
+    off-thread, and the SSE handler replays the buffered log.
+
+    We stub ``_spawn_eval_thread`` with an inline call so the test
+    doesn't need to poll: the bus is fully populated by the time the
+    POST returns, and the GET stream drains-and-exits because the
+    terminal event is already there.
+    """
+    ds_id = _make_dataset(db, name="ds-eval-stream")
+    hits = [
+        {
+            "chunk_id": "c_1",
+            "text": "hello world",
+            "score": 0.9,
+            "heading_path": ["Intro"],
+            "page": 1,
+        }
+    ]
+    goldens_path = tmp_path / "ds-eval-stream" / "golden" / "qa.json"
+    goldens_path.parent.mkdir(parents=True)
+    goldens_path.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "qa-1",
+                    "question": "what?",
+                    "answer_texts": ["hello world"],
+                    "answer_chunk_ids": ["c_1"],
+                    "difficulty": "easy",
+                    "tags": ["synthetic"],
+                    "source": "synthetic",
+                }
+            ]
+        )
+    )
+    _install_eval_fakes(monkeypatch, hits=hits, goldens_root=tmp_path)
+
+    def inline(dataset_id, req, job_id):
+        bus = evals_api.event_bus()
+
+        def publish(evt):
+            bus.publish(job_id=job_id, event=evt)
+
+        resp = evals_api._run_eval_impl(dataset_id, req, on_progress=publish)
+        publish(
+            {
+                "type": "eval_done",
+                "result": resp.model_dump(mode="json"),
+            }
+        )
+
+    monkeypatch.setattr(evals_api, "_spawn_eval_thread", inline)
+
+    client = TestClient(create_app())
+    r = client.post(
+        f"/datasets/{ds_id}/evals/run-stream", json={"retriever": "dense"}
+    )
+    assert r.status_code == 202, r.text
+    body = r.json()
+    job_id = body["job_id"]
+    assert body["total"] == 1
+
+    # The bus has the full lifecycle: at least one eval_item, one
+    # eval_judging, and a terminal eval_done carrying the persisted row.
+    log = evals_api.event_bus().replay(job_id)
+    types = [e["type"] for e in log]
+    assert "eval_item" in types
+    assert "eval_judging" in types
+    assert types[-1] == "eval_done"
+    done_evt = log[-1]
+    assert done_evt["result"]["dataset_id"] == ds_id
+    assert done_evt["result"]["recall_at_k"] == 1.0
+
+    # SSE handler replays the buffered log + exits because the terminal
+    # event is present. Response body is ``data: <json>`` lines.
+    r = client.get(f"/datasets/{ds_id}/evals/run-stream/{job_id}/events")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/event-stream")
+    sse_types = [
+        json.loads(line.removeprefix("data: "))["type"]
+        for line in r.text.splitlines()
+        if line.startswith("data: ")
+    ]
+    assert sse_types == types
+
+
+def test_run_eval_stream_404_when_no_goldens(db, monkeypatch, tmp_path):
+    """Fast-path validation: POST returns 404 synchronously when the
+    dataset has no golden file, so the operator gets a normal error
+    instead of an SSE stream that only fails on connect.
+    """
+    ds_id = _make_dataset(db, name="ds-no-goldens")
+    _install_eval_fakes(monkeypatch, hits=[], goldens_root=tmp_path)
+
+    client = TestClient(create_app())
+    r = client.post(
+        f"/datasets/{ds_id}/evals/run-stream", json={"retriever": "dense"}
+    )
+    assert r.status_code == 404
+    assert "golden" in r.json()["detail"].lower()

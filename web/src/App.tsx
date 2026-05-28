@@ -2,6 +2,7 @@ import { useEffect, useState, type ComponentType, type SVGProps } from "react";
 import {
   Activity,
   Database,
+  Gauge,
   Layers,
   MessageSquare,
   Settings,
@@ -12,6 +13,7 @@ import {
 import { Logo } from "./components/Logo";
 import { Chat } from "./pages/Chat";
 import { Datasets } from "./pages/Datasets";
+import { Eval } from "./pages/Eval";
 import { Goldens } from "./pages/Goldens";
 import { Ingest } from "./pages/Ingest";
 import { Leaderboard } from "./pages/Leaderboard";
@@ -24,6 +26,7 @@ type ViewKind =
   | "datasets"
   | "ingest"
   | "goldens"
+  | "eval"
   | "leaderboard"
   | "sweep"
   | "chat"
@@ -33,6 +36,7 @@ type View =
   | { kind: "datasets" }
   | { kind: "ingest" }
   | { kind: "goldens" }
+  | { kind: "eval" }
   | { kind: "leaderboard" }
   | { kind: "sweep" }
   | { kind: "sweep_run"; sweepId: number }
@@ -56,6 +60,7 @@ const DATASET_KEY = "benchrag.dataset.selected";
 const DATASET_SCOPED_VIEW_KINDS: ReadonlyArray<ViewKind> = [
   "ingest",
   "goldens",
+  "eval",
   "leaderboard",
   "sweep",
   "chat",
@@ -75,6 +80,8 @@ function viewToPath(view: View, datasetId: number | null): string {
         return "/ingest";
       case "goldens":
         return "/goldens";
+      case "eval":
+        return "/eval";
       case "leaderboard":
         return "/leaderboard";
       case "sweep":
@@ -99,6 +106,7 @@ function pathToView(path: string): View {
   if (bare === "/" || bare === "/datasets") return { kind: "datasets" };
   if (bare === "/ingest") return { kind: "ingest" };
   if (bare === "/goldens") return { kind: "goldens" };
+  if (bare === "/eval") return { kind: "eval" };
   if (bare === "/leaderboard") return { kind: "leaderboard" };
   if (bare === "/sweep") return { kind: "sweep" };
   if (bare === "/chat") return { kind: "chat" };
@@ -304,6 +312,13 @@ export function App() {
           <Goldens
             dataset={selectedDataset}
             onGotoIngest={() => setView({ kind: "ingest" })}
+            onGotoEval={() => setView({ kind: "eval" })}
+          />
+        )}
+        {view.kind === "eval" && selectedDataset && (
+          <Eval
+            dataset={selectedDataset}
+            onGotoIngest={() => setView({ kind: "ingest" })}
           />
         )}
         {view.kind === "leaderboard" && selectedDataset && (
@@ -355,6 +370,8 @@ function pageTitle(view: View): string {
       return "Ingest";
     case "goldens":
       return "Goldens";
+    case "eval":
+      return "Eval";
     case "leaderboard":
       return "Leaderboard";
     case "sweep":
@@ -436,6 +453,13 @@ function Rail({
             active={current === "goldens"}
             disabled={!datasetScopedEnabled}
             onClick={() => onNavigate("goldens")}
+          />
+          <RailItem
+            label="Eval"
+            icon={Gauge}
+            active={current === "eval"}
+            disabled={!datasetScopedEnabled}
+            onClick={() => onNavigate("eval")}
           />
           <RailItem
             label="Leaderboard"

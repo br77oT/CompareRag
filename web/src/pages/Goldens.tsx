@@ -1,6 +1,5 @@
 import {
   useEffect,
-  useMemo,
   useRef,
   useState,
   type Dispatch,
@@ -8,7 +7,6 @@ import {
 } from "react";
 import {
   api,
-  RETRIEVERS,
   type ClaimEvidenceLabel,
   type Dataset,
   type EvalResult,
@@ -20,7 +18,6 @@ import {
   type GoldenQASource,
   type GoldenStance,
   type IngestionRun,
-  type RetrieverName,
 } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -31,15 +28,15 @@ import { Term } from "@/components/Term";
 type Props = {
   dataset: Dataset;
   onGotoIngest: () => void;
+  onGotoEval: () => void;
 };
 
-type Tab = "qa" | "connections" | "claims" | "run";
+type Tab = "qa" | "connections" | "claims";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "qa", label: "QA" },
   { id: "connections", label: "Connections" },
   { id: "claims", label: "Claims" },
-  { id: "run", label: "Run eval" },
 ];
 
 const TAB_CAPTIONS: Record<Tab, string> = {
@@ -48,7 +45,6 @@ const TAB_CAPTIONS: Record<Tab, string> = {
     "Two ideas + the chunks that link them. Used by Connect-mode evals in sweeps.",
   claims:
     "A claim + which chunks support / refute / give no evidence. Used by Claim-mode evals in sweeps.",
-  run: "Score a retriever/generator combo against the QA goldens above.",
 };
 
 const DIFFICULTIES: GoldenQADifficulty[] = ["easy", "medium", "hard"];
@@ -108,7 +104,7 @@ type SynthEvent =
       message: string;
     };
 
-export function Goldens({ dataset, onGotoIngest }: Props) {
+export function Goldens({ dataset, onGotoIngest, onGotoEval }: Props) {
   const [tab, setTab] = useState<Tab>("qa");
   const [ingestions, setIngestions] = useState<IngestionRun[]>([]);
   const [qa, setQa] = useState<GoldenQA[]>([]);
@@ -279,6 +275,7 @@ export function Goldens({ dataset, onGotoIngest }: Props) {
         synthProgress={synthProgress}
         onGotoIngest={onGotoIngest}
         onGotoTab={setTab}
+        onGotoEval={onGotoEval}
         onSynthesizeAll={handleSynthesizeAll}
       />
 
@@ -320,14 +317,6 @@ export function Goldens({ dataset, onGotoIngest }: Props) {
         ) : (
           <IngestFirstGate onGotoIngest={onGotoIngest} />
         ))}
-      {tab === "run" && (
-        <RunEvalForm
-          dataset={dataset}
-          ingestions={ingestions}
-          history={history}
-          setHistory={setHistory}
-        />
-      )}
     </div>
   );
 }
@@ -353,6 +342,7 @@ function Stepper({
   synthProgress,
   onGotoIngest,
   onGotoTab,
+  onGotoEval,
   onSynthesizeAll,
 }: {
   hasDoneIngestion: boolean;
@@ -364,6 +354,7 @@ function Stepper({
   synthProgress: SynthProgress | null;
   onGotoIngest: () => void;
   onGotoTab: (t: Tab) => void;
+  onGotoEval: () => void;
   onSynthesizeAll: () => void;
 }) {
   // Step 2 + step 3 both feed off the one orchestrator call. Until the
@@ -430,7 +421,7 @@ function Stepper({
       optional: false,
       action:
         hasDoneIngestion && qaCount > 0 && resultCount === 0
-          ? { label: "Open Run eval", onClick: () => onGotoTab("run") }
+          ? { label: "Open Run eval", onClick: onGotoEval }
           : null,
     },
   ];
@@ -587,6 +578,9 @@ function QaEditor({
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [n, setN] = useState(10);
+  // Accordion-style: at most one row expanded for editing at a time so the
+  // table stays scannable. null = all collapsed.
+  const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
 
   function updateAt(i: number, patch: Partial<GoldenQA>) {
     setEntries((prev) =>
@@ -595,11 +589,13 @@ function QaEditor({
   }
 
   function addEntry() {
+    setExpandedIndex(entries.length);
     setEntries((prev) => [...prev, blankQA(prev.length)]);
   }
 
   function deleteAt(i: number) {
     setEntries((prev) => prev.filter((_, idx) => idx !== i));
+    setExpandedIndex(null);
   }
 
   async function save() {
@@ -669,14 +665,62 @@ function QaEditor({
         {error && <p className="text-sm text-red-600">{error}</p>}
         {savedMsg && <p className="text-sm text-emerald-700">{savedMsg}</p>}
 
-        <div className="space-y-3">
-          {entries.map((e, i) => (
+        {entries.length > 0 && (
+          <div className="hidden grid-cols-[1.25rem_2.5rem_7rem_5rem_minmax(0,1fr)_minmax(0,10rem)_3rem_5rem] gap-3 border-b border-slate-100 px-2 pb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400 md:grid">
+            <span />
+            <span>#</span>
+            <span>ID</span>
+            <span>Difficulty</span>
+            <span>Question</span>
+            <span>Tags</span>
+            <span className="text-right">Chunks</span>
+            <span>Source</span>
+          </div>
+        )}
+        <div className="space-y-1">
+          {entries.map((e, i) => {
+            const isOpen = expandedIndex === i;
+            return (
             <div
               key={i}
               role="group"
               aria-label={`qa entry ${i + 1}`}
-              className="space-y-2 rounded border border-slate-200 p-3"
+              className="rounded border border-slate-200"
             >
+              <button
+                type="button"
+                onClick={() =>
+                  setExpandedIndex((cur) => (cur === i ? null : i))
+                }
+                aria-expanded={isOpen}
+                aria-label={`toggle qa entry ${i + 1}`}
+                className="grid w-full grid-cols-[1.25rem_2.5rem_7rem_5rem_minmax(0,1fr)_minmax(0,10rem)_3rem_5rem] items-center gap-3 px-2 py-2 text-left text-xs hover:bg-slate-50"
+              >
+                <span aria-hidden className="text-slate-400">
+                  {isOpen ? "▾" : "▸"}
+                </span>
+                <span className="font-mono text-slate-400">{i + 1}</span>
+                <span className="truncate font-mono text-slate-600">
+                  {e.id || "—"}
+                </span>
+                <span className="text-slate-500">{e.difficulty}</span>
+                <span className="truncate text-slate-700">
+                  {e.question || (
+                    <span className="italic text-slate-400">
+                      (no question)
+                    </span>
+                  )}
+                </span>
+                <span className="truncate text-slate-500">
+                  {e.tags.length > 0 ? e.tags.join(", ") : "—"}
+                </span>
+                <span className="text-right text-slate-500">
+                  {e.answer_chunk_ids.length}
+                </span>
+                <span className="text-slate-500">{e.source}</span>
+              </button>
+              {isOpen && (
+              <div className="space-y-2 border-t border-slate-100 p-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold uppercase text-slate-500">
@@ -804,8 +848,11 @@ function QaEditor({
                   Delete
                 </Button>
               </div>
+              </div>
+              )}
             </div>
-          ))}
+            );
+          })}
         </div>
 
         <div className="flex gap-2">
@@ -849,6 +896,7 @@ function ConnectionsEditor({
   const [busy, setBusy] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
 
   function updateAt(i: number, patch: Partial<GoldenConnection>) {
     setEntries((prev) =>
@@ -857,11 +905,13 @@ function ConnectionsEditor({
   }
 
   function addEntry() {
+    setExpandedIndex(entries.length);
     setEntries((prev) => [...prev, blankConnection(prev.length)]);
   }
 
   function deleteAt(i: number) {
     setEntries((prev) => prev.filter((_, idx) => idx !== i));
+    setExpandedIndex(null);
   }
 
   function addLink(i: number) {
@@ -933,14 +983,58 @@ function ConnectionsEditor({
         {error && <p className="text-sm text-red-600">{error}</p>}
         {savedMsg && <p className="text-sm text-emerald-700">{savedMsg}</p>}
 
-        <div className="space-y-3">
-          {entries.map((e, i) => (
+        {entries.length > 0 && (
+          <div className="hidden grid-cols-[1.25rem_2.5rem_7rem_minmax(0,1fr)_minmax(0,1fr)_3.5rem] gap-3 border-b border-slate-100 px-2 pb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400 md:grid">
+            <span />
+            <span>#</span>
+            <span>ID</span>
+            <span>Idea A</span>
+            <span>Idea B</span>
+            <span className="text-right">Links</span>
+          </div>
+        )}
+        <div className="space-y-1">
+          {entries.map((e, i) => {
+            const isOpen = expandedIndex === i;
+            return (
             <div
               key={i}
               role="group"
               aria-label={`connection entry ${i + 1}`}
-              className="space-y-2 rounded border border-slate-200 p-3"
+              className="rounded border border-slate-200"
             >
+              <button
+                type="button"
+                onClick={() =>
+                  setExpandedIndex((cur) => (cur === i ? null : i))
+                }
+                aria-expanded={isOpen}
+                aria-label={`toggle connection entry ${i + 1}`}
+                className="grid w-full grid-cols-[1.25rem_2.5rem_7rem_minmax(0,1fr)_minmax(0,1fr)_3.5rem] items-center gap-3 px-2 py-2 text-left text-xs hover:bg-slate-50"
+              >
+                <span aria-hidden className="text-slate-400">
+                  {isOpen ? "▾" : "▸"}
+                </span>
+                <span className="font-mono text-slate-400">{i + 1}</span>
+                <span className="truncate font-mono text-slate-600">
+                  {e.id || "—"}
+                </span>
+                <span className="truncate text-slate-700">
+                  {e.idea_a || (
+                    <span className="italic text-slate-400">(empty)</span>
+                  )}
+                </span>
+                <span className="truncate text-slate-700">
+                  {e.idea_b || (
+                    <span className="italic text-slate-400">(empty)</span>
+                  )}
+                </span>
+                <span className="text-right text-slate-500">
+                  {e.expected_links.length}
+                </span>
+              </button>
+              {isOpen && (
+              <div className="space-y-2 border-t border-slate-100 p-3">
               <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-semibold uppercase text-slate-500">
@@ -1030,8 +1124,11 @@ function ConnectionsEditor({
                   Delete
                 </Button>
               </div>
+              </div>
+              )}
             </div>
-          ))}
+            );
+          })}
         </div>
         <div className="flex gap-2">
           <Button
@@ -1078,6 +1175,7 @@ function ClaimsEditor({
   const [busy, setBusy] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
 
   function updateAt(i: number, patch: Partial<GoldenClaim>) {
     setEntries((prev) =>
@@ -1086,11 +1184,13 @@ function ClaimsEditor({
   }
 
   function addEntry() {
+    setExpandedIndex(entries.length);
     setEntries((prev) => [...prev, blankClaim(prev.length)]);
   }
 
   function deleteAt(i: number) {
     setEntries((prev) => prev.filter((_, idx) => idx !== i));
+    setExpandedIndex(null);
   }
 
   function addEvidence(i: number) {
@@ -1168,14 +1268,56 @@ function ClaimsEditor({
         {error && <p className="text-sm text-red-600">{error}</p>}
         {savedMsg && <p className="text-sm text-emerald-700">{savedMsg}</p>}
 
-        <div className="space-y-3">
-          {entries.map((e, i) => (
+        {entries.length > 0 && (
+          <div className="hidden grid-cols-[1.25rem_2.5rem_7rem_minmax(0,1fr)_7rem_4rem] gap-3 border-b border-slate-100 px-2 pb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400 md:grid">
+            <span />
+            <span>#</span>
+            <span>ID</span>
+            <span>Claim</span>
+            <span>Stance</span>
+            <span className="text-right">Evidence</span>
+          </div>
+        )}
+        <div className="space-y-1">
+          {entries.map((e, i) => {
+            const isOpen = expandedIndex === i;
+            return (
             <div
               key={i}
               role="group"
               aria-label={`claim entry ${i + 1}`}
-              className="space-y-2 rounded border border-slate-200 p-3"
+              className="rounded border border-slate-200"
             >
+              <button
+                type="button"
+                onClick={() =>
+                  setExpandedIndex((cur) => (cur === i ? null : i))
+                }
+                aria-expanded={isOpen}
+                aria-label={`toggle claim entry ${i + 1}`}
+                className="grid w-full grid-cols-[1.25rem_2.5rem_7rem_minmax(0,1fr)_7rem_4rem] items-center gap-3 px-2 py-2 text-left text-xs hover:bg-slate-50"
+              >
+                <span aria-hidden className="text-slate-400">
+                  {isOpen ? "▾" : "▸"}
+                </span>
+                <span className="font-mono text-slate-400">{i + 1}</span>
+                <span className="truncate font-mono text-slate-600">
+                  {e.id || "—"}
+                </span>
+                <span className="truncate text-slate-700">
+                  {e.claim || (
+                    <span className="italic text-slate-400">(empty)</span>
+                  )}
+                </span>
+                <span className="truncate text-slate-500">
+                  {e.expected_stance}
+                </span>
+                <span className="text-right text-slate-500">
+                  {e.expected_evidence.length}
+                </span>
+              </button>
+              {isOpen && (
+              <div className="space-y-2 border-t border-slate-100 p-3">
               <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-semibold uppercase text-slate-500">
@@ -1282,8 +1424,11 @@ function ClaimsEditor({
                   Delete
                 </Button>
               </div>
+              </div>
+              )}
             </div>
-          ))}
+            );
+          })}
         </div>
         <div className="flex gap-2">
           <Button
@@ -1306,261 +1451,6 @@ function ClaimsEditor({
   );
 }
 
-// --- Run eval form --------------------------------------------------
-
-function RunEvalForm({
-  dataset,
-  ingestions,
-  history,
-  setHistory,
-}: {
-  dataset: Dataset;
-  ingestions: IngestionRun[];
-  history: EvalResult[];
-  setHistory: Dispatch<SetStateAction<EvalResult[]>>;
-}) {
-  const [ingestionId, setIngestionId] = useState<number | null>(null);
-  const [retriever, setRetriever] = useState<RetrieverName>("dense");
-  const [judge, setJudge] = useState<string>("");
-  const [result, setResult] = useState<EvalResult | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const doneIngestions = useMemo(
-    () => ingestions.filter((r) => r.status === "done"),
-    [ingestions],
-  );
-  const selectedIngestion = useMemo(
-    () => doneIngestions.find((r) => r.id === ingestionId) ?? null,
-    [doneIngestions, ingestionId],
-  );
-
-  // Pick the latest done ingestion once it's available — the parent's
-  // fetch may arrive after this component mounts.
-  useEffect(() => {
-    if (ingestionId !== null) return;
-    if (doneIngestions.length === 0) return;
-    setIngestionId(doneIngestions[doneIngestions.length - 1].id);
-  }, [doneIngestions, ingestionId]);
-
-  async function handleRun() {
-    if (!selectedIngestion) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await api.runEval(dataset.id, {
-        retriever,
-        chunker: selectedIngestion.chunker,
-        embedder: selectedIngestion.embedder,
-        vector_store: selectedIngestion.vector_store,
-        parser: selectedIngestion.parser,
-        judge: judge || undefined,
-      });
-      setResult(r);
-      setHistory((prev) => [...prev, r]);
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const runDisabled = busy || !selectedIngestion;
-
-  return (
-    <>
-      <Card>
-        <CardHeader>
-          <CardTitle>Run QA eval</CardTitle>
-          <TabCaption tab="run" />
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {doneIngestions.length === 0 ? (
-            <p className="text-sm text-amber-700">
-              No done ingestions for this dataset yet — ingest something on the
-              Ingest page first.
-            </p>
-          ) : (
-            <div>
-              <label
-                htmlFor="ingestion"
-                className="block text-xs font-semibold uppercase text-slate-500"
-              >
-                Ingestion
-              </label>
-              <select
-                id="ingestion"
-                aria-label="ingestion"
-                className="mt-1 w-full rounded border border-slate-200 p-2 text-sm"
-                value={ingestionId ?? ""}
-                onChange={(e) => setIngestionId(Number(e.target.value))}
-              >
-                {doneIngestions.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.chunker} · {r.embedder} · {r.vector_store}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label
-                htmlFor="retriever"
-                className="block text-xs font-semibold uppercase text-slate-500"
-              >
-                Retriever
-              </label>
-              <select
-                id="retriever"
-                aria-label="retriever"
-                className="mt-1 w-full rounded border border-slate-200 p-2 text-sm"
-                value={retriever}
-                onChange={(e) => setRetriever(e.target.value as RetrieverName)}
-              >
-                {RETRIEVERS.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label
-                htmlFor="judge"
-                className="block text-xs font-semibold uppercase text-slate-500"
-              >
-                Judge model
-              </label>
-              <input
-                id="judge"
-                aria-label="judge model"
-                className="mt-1 w-full rounded border border-slate-200 p-2 text-sm font-mono"
-                placeholder="ollama:qwen2.5:14b-instruct (default)"
-                value={judge}
-                onChange={(e) => setJudge(e.target.value)}
-              />
-            </div>
-          </div>
-          <Button onClick={handleRun} disabled={runDisabled}>
-            {busy ? "Running…" : "Run eval"}
-          </Button>
-        </CardContent>
-      </Card>
-
-      {error && (
-        <Card>
-          <CardContent>
-            <p className="text-sm text-red-600">{error}</p>
-          </CardContent>
-        </Card>
-      )}
-
-      {result && <ResultPanel result={result} />}
-
-      {history.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle>History</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <p className="mb-2 text-xs text-slate-500">
-              {history.length} run{history.length === 1 ? "" : "s"} so far. The
-              leaderboard (#10) is the proper home for ranking across
-              approaches.
-            </p>
-            <ul className="space-y-1 text-xs">
-              {history.map((h) => (
-                <li key={h.id} className="flex justify-between gap-4">
-                  <span className="font-mono">
-                    {h.retriever} · {h.generator}
-                  </span>
-                  <span className="text-slate-500">
-                    R@k {h.recall_at_k.toFixed(3)} · F{" "}
-                    {h.faithfulness.toFixed(3)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </CardContent>
-        </Card>
-      )}
-    </>
-  );
-}
-
-function ResultPanel({ result }: { result: EvalResult }) {
-  const rows: { label: string; value: number }[] = [
-    { label: "recall@k", value: result.recall_at_k },
-    { label: "MRR", value: result.mrr },
-    { label: "nDCG@k", value: result.ndcg_at_k },
-    { label: "faithfulness", value: result.faithfulness },
-    { label: "answer relevancy", value: result.answer_relevancy },
-    { label: "citation accuracy", value: result.citation_accuracy },
-  ];
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Latest result</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        <p className="text-xs text-slate-500">
-          {result.sample_count} sample{result.sample_count === 1 ? "" : "s"} ·
-          judge <span className="font-mono">{result.judge_model}</span>
-        </p>
-        {result.judge_bias_flag && (
-          <p
-            role="status"
-            className="rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800"
-          >
-            ⚠ Judge and generator share a provider family — scores may be
-            inflated by self-preference. Re-run with a cross-family judge to
-            confirm.
-          </p>
-        )}
-        <table className="w-full text-sm">
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.label}>
-                <td className="py-1 text-slate-600">{r.label}</td>
-                <td className="py-1 text-right font-mono">
-                  {r.value.toFixed(3)}
-                </td>
-              </tr>
-            ))}
-            <tr>
-              <td className="py-1 text-slate-600">cost (USD)</td>
-              <td className="py-1 text-right font-mono">
-                {result.total_cost_usd.toFixed(4)}
-              </td>
-            </tr>
-            {result.total_runtime_ms != null && (
-              <tr>
-                <td className="py-1 text-slate-600">total runtime</td>
-                <td className="py-1 text-right font-mono">
-                  {formatRuntime(result.total_runtime_ms)}
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </CardContent>
-    </Card>
-  );
-}
-
-// Human-readable ms → "1.2s" / "1m 23s" / "12ms". Keeps the display
-// compact in a metrics table where every other row is a 3-decimal
-// score; full ``12345 ms`` would dominate the column.
-function formatRuntime(ms: number): string {
-  if (ms < 1000) return `${Math.round(ms)} ms`;
-  const seconds = ms / 1000;
-  if (seconds < 60) return `${seconds.toFixed(1)} s`;
-  const minutes = Math.floor(seconds / 60);
-  const remainingSeconds = Math.round(seconds - minutes * 60);
-  return `${minutes}m ${remainingSeconds}s`;
-}
 
 function parseCsv(s: string): string[] {
   return s

@@ -48,35 +48,6 @@ class FakeEventSource {
   }
 }
 
-function fakeResult(overrides: Partial<Record<string, unknown>> = {}) {
-  return {
-    id: 1,
-    dataset_id: 7,
-    dimension: "qa",
-    parser: "docling",
-    chunker: "structure:{}",
-    embedder: "bge:BAAI/bge-small-en-v1.5",
-    retriever: "dense",
-    generator: "ollama:qwen2.5:7b-instruct",
-    vector_store: "local_qdrant",
-    sample_count: 5,
-    recall_at_k: 0.8,
-    mrr: 0.6,
-    ndcg_at_k: 0.7,
-    faithfulness: 0.9,
-    answer_relevancy: 0.85,
-    citation_accuracy: 0.75,
-    stage_p50_ms: { generate: 100 },
-    stage_p95_ms: { generate: 200 },
-    total_cost_usd: 0.05,
-    judge_model: "ollama:qwen2.5:14b-instruct",
-    judge_bias_flag: true,
-    sample_trace_id: null,
-    created_at: 0,
-    ...overrides,
-  };
-}
-
 describe("Goldens page", () => {
   beforeEach(() => {
     FakeEventSource.instances = [];
@@ -111,7 +82,13 @@ describe("Goldens page", () => {
   });
 
   it("renders the heading and description", async () => {
-    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
+    render(
+      <Goldens
+        dataset={dataset}
+        onGotoIngest={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     expect(
       await screen.findByRole("heading", { level: 1, name: /^goldens$/i }),
     ).toBeInTheDocument();
@@ -120,55 +97,6 @@ describe("Goldens page", () => {
     expect(
       screen.getByText(/golden eval entries/i),
     ).toBeInTheDocument();
-  });
-
-  it("posts the configured approach to /evals/run and renders the resulting metrics", async () => {
-    const runMock = vi.spyOn(api, "runEval").mockResolvedValue(fakeResult());
-
-    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
-    // Slice 17: the Run-eval form is on its own sub-tab now.
-    fireEvent.click(
-      await screen.findByRole("tab", { name: /run eval/i }),
-    );
-    const button = await screen.findByRole("button", { name: /run eval/i });
-    fireEvent.click(button);
-
-    await waitFor(() => expect(runMock).toHaveBeenCalledTimes(1));
-    const [, body] = runMock.mock.calls[0];
-    expect(body.retriever).toBe("dense");
-    expect(body.chunker).toBe("structure:{}");
-    expect(body.embedder).toBe("bge:BAAI/bge-small-en-v1.5");
-
-    expect(await screen.findByText(/recall@k/i)).toBeInTheDocument();
-    expect(screen.getByText("0.800")).toBeInTheDocument();
-    expect(screen.getByText(/self-preference/i)).toBeInTheDocument();
-  });
-
-  it("surfaces a 404 from the API as a visible error", async () => {
-    vi.spyOn(api, "runEval").mockRejectedValue(
-      new Error("no golden QA file for dataset 'ds-7'"),
-    );
-
-    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
-    fireEvent.click(
-      await screen.findByRole("tab", { name: /run eval/i }),
-    );
-    const button = await screen.findByRole("button", { name: /run eval/i });
-    fireEvent.click(button);
-
-    expect(
-      await screen.findByText(/no golden qa file/i),
-    ).toBeInTheDocument();
-  });
-
-  it("disables the Run Eval button when no ingestion is selected", async () => {
-    vi.spyOn(api, "listIngestions").mockResolvedValue([]);
-    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
-    fireEvent.click(
-      await screen.findByRole("tab", { name: /run eval/i }),
-    );
-    const button = await screen.findByRole("button", { name: /run eval/i });
-    expect(button).toBeDisabled();
   });
 
   // --- Slice 17: editor tabs ----------------------------------------
@@ -188,11 +116,17 @@ describe("Goldens page", () => {
     ]);
     const putMock = vi.spyOn(api, "putQaGoldens").mockResolvedValue([]);
 
-    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
-    // QA tab is the default landing tab.
-    expect(
-      await screen.findByDisplayValue("what is x?"),
-    ).toBeInTheDocument();
+    render(
+      <Goldens
+        dataset={dataset}
+        onGotoIngest={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
+    // QA tab is the default landing tab. The row renders collapsed by
+    // default, so the question text appears in the summary row (not yet
+    // as an editable input).
+    expect(await screen.findByText("what is x?")).toBeInTheDocument();
 
     // Save sends the array back to the API.
     fireEvent.click(screen.getByRole("button", { name: /save qa goldens/i }));
@@ -203,7 +137,13 @@ describe("Goldens page", () => {
   });
 
   it("Add and Delete buttons mutate the QA editor list", async () => {
-    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
+    render(
+      <Goldens
+        dataset={dataset}
+        onGotoIngest={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     await screen.findByRole("tab", { name: /^qa$/i });
 
     // No rows initially.
@@ -254,7 +194,13 @@ describe("Goldens page", () => {
         },
       ]);
 
-    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
+    render(
+      <Goldens
+        dataset={dataset}
+        onGotoIngest={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     await screen.findByRole("tab", { name: /^qa$/i });
 
     const nInput = await screen.findByLabelText(/synthesize n/i);
@@ -265,9 +211,10 @@ describe("Goldens page", () => {
     await waitFor(() => expect(synthMock).toHaveBeenCalledTimes(1));
     expect(synthMock).toHaveBeenCalledWith(7, 3);
 
-    // The refreshed list shows the new entry.
+    // The refreshed list shows the new entry. Rows render collapsed, so
+    // the question shows up as text in the summary row.
     await waitFor(() =>
-      expect(screen.getByDisplayValue("synthesized?")).toBeInTheDocument(),
+      expect(screen.getByText("synthesized?")).toBeInTheDocument(),
     );
   });
 
@@ -292,7 +239,13 @@ describe("Goldens page", () => {
         },
       ]);
 
-    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
+    render(
+      <Goldens
+        dataset={dataset}
+        onGotoIngest={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
 
     const generate = await screen.findByRole("button", {
       name: /generate 10 goldens \(all 3\)/i,
@@ -340,9 +293,7 @@ describe("Goldens page", () => {
       });
     });
     await waitFor(() =>
-      expect(
-        screen.getByDisplayValue("from the stepper?"),
-      ).toBeInTheDocument(),
+      expect(screen.getByText("from the stepper?")).toBeInTheDocument(),
     );
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
   });
@@ -352,7 +303,13 @@ describe("Goldens page", () => {
       job_id: "job-err",
     });
 
-    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
+    render(
+      <Goldens
+        dataset={dataset}
+        onGotoIngest={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     const generate = await screen.findByRole("button", {
       name: /generate 10 goldens \(all 3\)/i,
     });
@@ -380,7 +337,13 @@ describe("Goldens page", () => {
       new Error("dataset not found"),
     );
 
-    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
+    render(
+      <Goldens
+        dataset={dataset}
+        onGotoIngest={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     fireEvent.click(
       await screen.findByRole("button", {
         name: /generate 10 goldens \(all 3\)/i,
@@ -409,13 +372,20 @@ describe("Goldens page", () => {
       .spyOn(api, "putConnectionGoldens")
       .mockResolvedValue([]);
 
-    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
+    render(
+      <Goldens
+        dataset={dataset}
+        onGotoIngest={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     fireEvent.click(
       await screen.findByRole("tab", { name: /^connections$/i }),
     );
-    expect(
-      await screen.findByDisplayValue("a links to b"),
-    ).toBeInTheDocument();
+    // The row renders collapsed; the summary shows idea_a / idea_b, not
+    // the nested expected_link text.
+    expect(await screen.findByText("a")).toBeInTheDocument();
+    expect(screen.getByText("b")).toBeInTheDocument();
 
     fireEvent.click(
       screen.getByRole("button", { name: /save connections goldens/i }),
@@ -437,11 +407,16 @@ describe("Goldens page", () => {
     ]);
     const putMock = vi.spyOn(api, "putClaimGoldens").mockResolvedValue([]);
 
-    render(<Goldens dataset={dataset} onGotoIngest={() => {}} />);
+    render(
+      <Goldens
+        dataset={dataset}
+        onGotoIngest={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     fireEvent.click(await screen.findByRole("tab", { name: /^claims$/i }));
-    expect(
-      await screen.findByDisplayValue("the sky is blue"),
-    ).toBeInTheDocument();
+    // Claim text appears in the collapsed summary row.
+    expect(await screen.findByText("the sky is blue")).toBeInTheDocument();
 
     fireEvent.click(
       screen.getByRole("button", { name: /save claims goldens/i }),

@@ -496,6 +496,27 @@ export const api = {
       method: "POST",
       jsonBody: body,
     }),
+  // Streaming variant: starts the eval on the server and returns a
+  // ``job_id`` the caller hands to ``EventSource`` via
+  // :func:`evalEventsUrl`. The shape of ``body`` matches ``runEval``.
+  runEvalStream: (
+    datasetId: number,
+    body: {
+      retriever: RetrieverName;
+      chunker?: string;
+      embedder?: string;
+      parser?: string;
+      vector_store?: string;
+      generator?: string;
+      judge?: string;
+    },
+  ) =>
+    request<{ job_id: string; total: number }>(
+      `/datasets/${datasetId}/evals/run-stream`,
+      { method: "POST", jsonBody: body },
+    ),
+  evalEventsUrl: (datasetId: number, jobId: string) =>
+    `/api/datasets/${datasetId}/evals/run-stream/${jobId}/events`,
   listResults: (datasetId: number) =>
     request<EvalResult[]>(`/datasets/${datasetId}/results`),
   // Slice 14: Chat-mode Connect / Claim endpoints. The eval-side

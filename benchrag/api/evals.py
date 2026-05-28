@@ -17,9 +17,17 @@ This module deliberately reuses :mod:`benchrag.api.ingest_query` helpers
 
 from __future__ import annotations
 
+import asyncio
+import json
+import logging
+import threading
 import time
+import traceback
+import uuid
+from typing import AsyncIterator, Callable
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from benchrag.api import ingest_query
@@ -27,6 +35,7 @@ from benchrag.api.ingest_query import QueryRequest
 from benchrag.cost import compute_cost_usd, default_price_table
 from benchrag.datasets.service import DatasetNotFoundError, get_dataset
 from benchrag.embedding.base import parse_embedder_id
+from benchrag.evals.events import TERMINAL_EVENT_TYPES, EvalEventBus
 from benchrag.evals.golden import GoldenQARepository, default_golden_root
 from benchrag.evals.harness import EvalSample, score_samples
 from benchrag.evals.results import EvalResultRow, list_results, save_eval_result
@@ -39,6 +48,20 @@ from benchrag.ingestion.runs import collection_name_for_config
 from benchrag.settings import settings
 from benchrag.store.db import connect
 from benchrag.traces.service import save_trace
+
+logger = logging.getLogger(__name__)
+
+# Process-local SSE bus, shared between the eval thread (writer) and
+# the streaming endpoint (reader). Cleared on process restart; the
+# SQLite ``eval_results`` row is the durable record of the run.
+_event_bus = EvalEventBus()
+
+
+def event_bus() -> EvalEventBus:
+    """Public accessor so other modules (e.g. ``main.create_app``) can
+    share the bus instance without re-importing the private name.
+    """
+    return _event_bus
 
 router = APIRouter(prefix="/datasets")
 
@@ -132,6 +155,29 @@ def _to_response(row: EvalResultRow) -> EvalRunResponse:
 
 @router.post("/{dataset_id}/evals/run", response_model=EvalRunResponse)
 def run_eval(dataset_id: int, req: EvalRunRequest) -> EvalRunResponse:
+    """Synchronous QA-eval endpoint. Used by the sweep executor and any
+    operator/test that wants the full result in one HTTP call.
+
+    For interactive UI use, prefer ``/evals/run-stream`` which returns a
+    ``job_id`` immediately and reports per-question progress over SSE.
+    Both endpoints share :func:`_run_eval_impl` so they can't drift.
+    """
+    return _run_eval_impl(dataset_id, req, on_progress=None)
+
+
+def _run_eval_impl(
+    dataset_id: int,
+    req: EvalRunRequest,
+    *,
+    on_progress: Callable[[dict], None] | None = None,
+) -> EvalRunResponse:
+    """Shared body of the sync + streaming eval endpoints.
+
+    ``on_progress`` (when set) is invoked with one event per question
+    (``eval_item``) and once before the judge runs (``eval_judging``)
+    so the streaming endpoint can publish lifecycle updates. The sync
+    endpoint passes ``None`` for zero overhead.
+    """
     try:
         dataset = get_dataset(connect(), dataset_id)
     except DatasetNotFoundError as exc:
@@ -188,8 +234,18 @@ def run_eval(dataset_id: int, req: EvalRunRequest) -> EvalRunResponse:
     # alongside the existing per-stage p50/p95 (which are sample-
     # aggregates, not totals).
     started_at = time.perf_counter()
+    total = len(goldens)
 
-    for golden in goldens:
+    for idx, golden in enumerate(goldens):
+        if on_progress is not None:
+            on_progress(
+                {
+                    "type": "eval_item",
+                    "index": idx + 1,
+                    "total": total,
+                    "golden_id": golden.id,
+                }
+            )
         retriever = ingest_query._build_retriever(
             req.retriever, collection, embedder, store
         )
@@ -278,6 +334,8 @@ def run_eval(dataset_id: int, req: EvalRunRequest) -> EvalRunResponse:
             )
         )
 
+    if on_progress is not None:
+        on_progress({"type": "eval_judging", "samples": len(samples)})
     scores = score_samples(samples, judge=judge, k=settings.retrieval_top_k)
 
     judge_bias_flag = (
@@ -313,3 +371,140 @@ def list_eval_results(dataset_id: int) -> list[EvalRunResponse]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     rows = list_results(connect(), dataset_id)
     return [_to_response(r) for r in rows]
+
+
+# --- Streaming variant -------------------------------------------------
+
+# The sync ``/evals/run`` blocks the HTTP response for the entire eval
+# (one query per golden + judge scoring); for an operator clicking
+# ``Run eval`` in the UI that's an opaque 30s–several-minute spinner.
+# The pair below mirrors the slice-23 synthesise-all pattern: POST
+# spawns a daemon thread + returns a ``job_id`` immediately, and GET
+# is the SSE stream the browser opens with ``EventSource``.
+
+
+class EvalRunStreamResponse(BaseModel):
+    job_id: str
+    total: int = Field(
+        description="Number of goldens that will be processed — the UI "
+        "uses this as the progress-bar upper bound before the first "
+        "``eval_item`` event lands."
+    )
+
+
+def _spawn_eval_thread(
+    dataset_id: int,
+    req: EvalRunRequest,
+    job_id: str,
+) -> None:
+    """Run the eval on a daemon thread, emitting bus events.
+
+    Module-level indirection so tests can substitute it with an inline
+    call (the synth endpoint uses the same shape).
+    """
+
+    bus = event_bus()
+
+    def _publish(event: dict) -> None:
+        bus.publish(job_id=job_id, event=event)
+
+    def _target() -> None:
+        try:
+            resp = _run_eval_impl(dataset_id, req, on_progress=_publish)
+            _publish(
+                {
+                    "type": "eval_done",
+                    "result": resp.model_dump(mode="json"),
+                }
+            )
+        except HTTPException as exc:
+            # Surface validation/HTTP errors as a structured event so
+            # the UI can show "judge unavailable" or similar without
+            # parsing a stack trace.
+            _publish(
+                {
+                    "type": "eval_error",
+                    "status_code": exc.status_code,
+                    "message": str(exc.detail),
+                }
+            )
+        except Exception as exc:  # noqa: BLE001 — never let the thread die silently
+            logger.exception("eval thread %s crashed", job_id)
+            _publish(
+                {
+                    "type": "eval_error",
+                    "message": f"{type(exc).__name__}: {exc}",
+                    "traceback": traceback.format_exc(),
+                }
+            )
+
+    threading.Thread(
+        target=_target, name=f"eval-{job_id}", daemon=True
+    ).start()
+
+
+@router.post(
+    "/{dataset_id}/evals/run-stream",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=EvalRunStreamResponse,
+)
+def run_eval_stream(dataset_id: int, req: EvalRunRequest) -> EvalRunStreamResponse:
+    """Start an eval run + return a ``job_id`` the browser uses to
+    subscribe to the SSE event stream.
+
+    Fast-path validation (dataset exists, goldens file is non-empty)
+    happens on the request thread so the caller gets a normal 404
+    instead of an SSE stream that only fails on connect. The
+    long-running work (one query + judge per golden) runs on a daemon
+    thread.
+    """
+    try:
+        dataset = get_dataset(connect(), dataset_id)
+    except DatasetNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    goldens = _golden_repo().load(dataset.name)
+    if not goldens:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"no golden QA file for dataset {dataset.name!r}; "
+                f"run `python -m benchrag.evals.generate_qa --dataset "
+                f"{dataset.name} ...` first"
+            ),
+        )
+
+    job_id = str(uuid.uuid4())
+    _spawn_eval_thread(dataset_id, req, job_id)
+    return EvalRunStreamResponse(job_id=job_id, total=len(goldens))
+
+
+@router.get("/{dataset_id}/evals/run-stream/{job_id}/events")
+async def eval_events_stream(
+    dataset_id: int, job_id: str
+) -> StreamingResponse:
+    """SSE stream of one in-flight QA eval.
+
+    Drains the bus's buffered log first (so a reload after the run
+    finished still replays the lifecycle), then short-polls until a
+    terminal event (``eval_done`` / ``eval_error``) arrives.
+    """
+    try:
+        get_dataset(connect(), dataset_id)
+    except DatasetNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    sub = event_bus().subscribe(job_id=job_id)
+
+    async def gen() -> AsyncIterator[bytes]:
+        terminal_seen = False
+        while not terminal_seen:
+            for evt in sub.drain():
+                yield f"data: {json.dumps(evt)}\n\n".encode("utf-8")
+                if evt.get("type") in TERMINAL_EVENT_TYPES:
+                    terminal_seen = True
+            if terminal_seen:
+                break
+            await asyncio.sleep(0.05)
+
+    return StreamingResponse(gen(), media_type="text/event-stream")
