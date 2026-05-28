@@ -19,7 +19,11 @@ type Props = {
 };
 
 export function Ingest({ dataset, onIngestComplete }: Props) {
-  const [pdfPath, setPdfPath] = useState("");
+  // Prefill with the dataset's corpus_path. For single-file datasets
+  // that lands the user on the exact PDF; for folder datasets they
+  // only have to append a file name. Either way beats a blank input
+  // when the goal is usually "re-ingest the thing already configured".
+  const [pdfPath, setPdfPath] = useState(dataset.corpus_path);
   const [embedders, setEmbedders] = useState<EmbedderEntry[]>([]);
   const [embedder, setEmbedder] = useState<string>("");
   const [chunkers, setChunkers] = useState<ChunkerEntry[]>([]);
@@ -84,7 +88,12 @@ export function Ingest({ dataset, onIngestComplete }: Props) {
         setIngestions([]);
       }
     })();
-  }, [dataset.id]);
+    // Reset the prefilled path when the operator switches datasets in
+    // place (e.g. ?dataset=3 → ?dataset=4 via URL). Clobbering any
+    // in-progress edit is the right call — they just changed dataset,
+    // they don't want the previous dataset's path lingering.
+    setPdfPath(dataset.corpus_path);
+  }, [dataset.id, dataset.corpus_path]);
 
   async function handleIngest() {
     if (!pdfPath) return;
