@@ -290,6 +290,22 @@ export function Ingest({ dataset, onIngestComplete }: Props) {
               ))}
             </ul>
           )}
+          <p className="mt-4 text-xs text-slate-500">
+            <strong className="font-semibold text-slate-700">
+              Why multiple rows?
+            </strong>{" "}
+            Each unique{" "}
+            <span className="font-mono">
+              (parser × chunker × embedder × vector store)
+            </span>{" "}
+            tuple gets its own cached Qdrant collection and counts as its
+            own ingestion. BenchRag's job is to score different setups
+            against the same corpus + goldens, so you typically ingest the
+            document several times (different chunker, different embedder,
+            different store) and the Leaderboard ranks the approaches
+            side-by-side. Re-running with the same tuple is a no-op cache
+            hit; a new tuple kicks off a fresh ingestion and a new row here.
+          </p>
         </CardContent>
       </Card>
     </div>
