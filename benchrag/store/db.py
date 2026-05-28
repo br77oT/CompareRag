@@ -273,6 +273,17 @@ MIGRATIONS: list[tuple[str, str]] = [
         ALTER TABLE sweeps ADD COLUMN judge TEXT;
         """,
     ),
+    (
+        "0017_eval_results_add_total_runtime_ms",
+        # Total wall-clock time (ms) for the entire eval run — covers
+        # the per-sample loop *and* judge scoring. Per-stage p50/p95
+        # already exist but they're sample-aggregates; the leaderboard
+        # was missing a "how long until I get an answer" column. NULL
+        # for rows persisted before this column existed.
+        """
+        ALTER TABLE eval_results ADD COLUMN total_runtime_ms REAL;
+        """,
+    ),
 ]
 
 

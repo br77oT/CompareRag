@@ -17,6 +17,8 @@ This module deliberately reuses :mod:`benchrag.api.ingest_query` helpers
 
 from __future__ import annotations
 
+import time
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
@@ -120,6 +122,8 @@ class EvalRunResponse(BaseModel):
     # evaluated; a float in ``[0, 1]`` otherwise.
     connection_score: float | None = None
     claim_score: float | None = None
+    # Slice 23 follow-up: wall-clock duration of the eval run in ms.
+    total_runtime_ms: float | None = None
 
 
 def _to_response(row: EvalResultRow) -> EvalRunResponse:
@@ -178,6 +182,12 @@ def run_eval(dataset_id: int, req: EvalRunRequest) -> EvalRunResponse:
     table = default_price_table()
     samples: list[EvalSample] = []
     sample_trace_id: int | None = None
+
+    # Wall-clock for the whole eval — covers per-sample retrieve +
+    # generate *and* judge scoring. Surfaced as ``total_runtime_ms``
+    # alongside the existing per-stage p50/p95 (which are sample-
+    # aggregates, not totals).
+    started_at = time.perf_counter()
 
     for golden in goldens:
         retriever = ingest_query._build_retriever(
@@ -276,6 +286,8 @@ def run_eval(dataset_id: int, req: EvalRunRequest) -> EvalRunResponse:
         and _family(judge.generator_id) == _family(generator_id)
     )
 
+    total_runtime_ms = (time.perf_counter() - started_at) * 1000.0
+
     row = save_eval_result(
         connect(),
         dataset_id=dataset_id,
@@ -288,6 +300,7 @@ def run_eval(dataset_id: int, req: EvalRunRequest) -> EvalRunResponse:
         scores=scores,
         judge_bias_flag=judge_bias_flag,
         sample_trace_id=sample_trace_id,
+        total_runtime_ms=total_runtime_ms,
     )
     return _to_response(row)
 

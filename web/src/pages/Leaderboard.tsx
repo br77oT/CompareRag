@@ -312,6 +312,13 @@ export function Leaderboard({ dataset, onViewTrace }: Props) {
                       dir={sortDir}
                       onSort={() => toggleSort("cost_per_query")}
                     />
+                    <Th
+                      label="eval runtime"
+                      sortKey="total_runtime_ms"
+                      active={sortBy === "total_runtime_ms"}
+                      dir={sortDir}
+                      onSort={() => toggleSort("total_runtime_ms")}
+                    />
                   </tr>
                 </thead>
                 <tbody>
@@ -540,8 +547,25 @@ function LeaderRow({
         </td>
       ))}
       <td className="px-2 py-1 text-right font-mono">${cost.toFixed(4)}</td>
+      <td className="px-2 py-1 text-right font-mono" data-testid="col-total_runtime_ms">
+        {row.total_runtime_ms == null
+          ? "—"
+          : formatRuntime(row.total_runtime_ms)}
+      </td>
     </tr>
   );
+}
+
+// Compact human-readable formatting for ms durations. Mirrors the
+// helper in Goldens.tsx; both surfaces want "1.2 s" / "1m 23s" rather
+// than a raw 5-digit ms number in the column.
+function formatRuntime(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  const seconds = ms / 1000;
+  if (seconds < 60) return `${seconds.toFixed(1)} s`;
+  const minutes = Math.floor(seconds / 60);
+  const remainingSeconds = Math.round(seconds - minutes * 60);
+  return `${minutes}m ${remainingSeconds}s`;
 }
 
 function compareRows(a: Row, b: Row, key: SortKey): number {
@@ -562,6 +586,7 @@ function rowValue(r: Row, key: SortKey): number | string | null {
   if (key === "cost_per_query") {
     return r.sample_count > 0 ? r.total_cost_usd / r.sample_count : 0;
   }
+  if (key === "total_runtime_ms") return r.total_runtime_ms ?? null;
   const v = (r as unknown as Record<string, unknown>)[key];
   if (typeof v === "number" || typeof v === "string") return v;
   return null;

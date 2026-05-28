@@ -170,6 +170,9 @@ export type EvalResult = {
   // dimension wasn't evaluated; a float in ``[0, 1]`` otherwise.
   connection_score?: number | null;
   claim_score?: number | null;
+  // Wall-clock duration of the eval run in milliseconds. ``null`` on
+  // rows written before the column existed.
+  total_runtime_ms?: number | null;
 };
 
 // Slice 14: Chat-mode "Connect" / "Claim" structured outputs.

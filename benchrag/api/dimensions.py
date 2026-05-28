@@ -20,6 +20,7 @@ generator × vector_store) is consistent with the QA evals.
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -260,12 +261,14 @@ def run_connection_eval(dataset_id: int, req: EvalRunRequest) -> EvalRunResponse
         retriever=retriever, generator=generator, k=settings.retrieval_top_k
     )
 
+    started_at = time.perf_counter()
     sub_scores: list[float] = []
     for g in goldens:
         report = service.analyze(g.idea_a, g.idea_b)
         sub = score_connection_predictions(report, [g], judge=judge)
         sub_scores.append(sub.connection_score)
     connection_score = sum(sub_scores) / len(sub_scores) if sub_scores else 0.0
+    total_runtime_ms = (time.perf_counter() - started_at) * 1000.0
 
     scores = _zero_scores(
         dimension="connection", judge_id=judge_id, sample_count=len(goldens)
@@ -289,6 +292,7 @@ def run_connection_eval(dataset_id: int, req: EvalRunRequest) -> EvalRunResponse
         scores=scores,
         judge_bias_flag=judge_bias_flag,
         dimension="connection",
+        total_runtime_ms=total_runtime_ms,
     )
     return _to_response(row)
 
@@ -331,10 +335,12 @@ def run_claim_eval(dataset_id: int, req: EvalRunRequest) -> EvalRunResponse:
         retriever=retriever, generator=generator, k=settings.retrieval_top_k
     )
 
+    started_at = time.perf_counter()
     predictions: dict[str, ClaimVerdict] = {}
     for g in goldens:
         predictions[g.id] = service.analyze(g.claim)
     result = score_claim_predictions(predictions, goldens)
+    total_runtime_ms = (time.perf_counter() - started_at) * 1000.0
 
     scores = _zero_scores(
         dimension="claim", judge_id=judge_id, sample_count=len(goldens)
@@ -358,5 +364,6 @@ def run_claim_eval(dataset_id: int, req: EvalRunRequest) -> EvalRunResponse:
         scores=scores,
         judge_bias_flag=judge_bias_flag,
         dimension="claim",
+        total_runtime_ms=total_runtime_ms,
     )
     return _to_response(row)

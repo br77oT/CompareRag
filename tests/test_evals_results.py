@@ -78,6 +78,47 @@ def test_save_and_list_eval_result_round_trip():
     assert rows[0].stage_p50_ms == {"generate": 100.0}
 
 
+def test_total_runtime_ms_round_trips_when_provided():
+    conn = _conn()
+    ds_id = _ds_id(conn)
+    saved = save_eval_result(
+        conn,
+        dataset_id=ds_id,
+        parser="docling",
+        chunker="structure:{}",
+        embedder="bge:bge-small",
+        retriever="dense",
+        generator="ollama:qwen2.5:7b-instruct",
+        vector_store="local_qdrant",
+        scores=_scores(),
+        judge_bias_flag=False,
+        total_runtime_ms=12_345.67,
+    )
+    assert saved.total_runtime_ms == 12_345.67
+    [row] = list_results(conn, ds_id)
+    assert row.total_runtime_ms == 12_345.67
+
+
+def test_total_runtime_ms_defaults_to_none():
+    """Legacy rows + callers that don't pass the new kwarg stay None."""
+    conn = _conn()
+    ds_id = _ds_id(conn)
+    save_eval_result(
+        conn,
+        dataset_id=ds_id,
+        parser="docling",
+        chunker="structure:{}",
+        embedder="bge:bge-small",
+        retriever="dense",
+        generator="ollama:qwen2.5:7b-instruct",
+        vector_store="local_qdrant",
+        scores=_scores(),
+        judge_bias_flag=False,
+    )
+    [row] = list_results(conn, ds_id)
+    assert row.total_runtime_ms is None
+
+
 def test_judge_bias_flag_is_persisted():
     conn = _conn()
     ds_id = _ds_id(conn)

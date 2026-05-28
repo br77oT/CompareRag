@@ -48,6 +48,9 @@ class EvalResultRow:
     # for legacy rows or QA-only runs; a float in ``[0, 1]`` otherwise.
     connection_score: float | None = None
     claim_score: float | None = None
+    # Slice 23 follow-up: total wall-clock duration of the eval run in
+    # milliseconds. ``None`` for rows written before the column existed.
+    total_runtime_ms: float | None = None
 
 
 def save_eval_result(
@@ -64,6 +67,7 @@ def save_eval_result(
     judge_bias_flag: bool,
     dimension: str = "qa",
     sample_trace_id: int | None = None,
+    total_runtime_ms: float | None = None,
 ) -> EvalResultRow:
     """Persist one :class:`EvalScores` aggregate as an ``EvalResultRow``."""
     now = time.time()
@@ -78,8 +82,9 @@ def save_eval_result(
                 stage_p50_ms, stage_p95_ms,
                 total_cost_usd, judge_model, judge_bias_flag,
                 sample_trace_id, created_at,
-                connection_score, claim_score
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                connection_score, claim_score,
+                total_runtime_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 dataset_id,
@@ -106,6 +111,7 @@ def save_eval_result(
                 now,
                 scores.connection_score,
                 scores.claim_score,
+                total_runtime_ms,
             ),
         )
     return _row_from_id(conn, cur.lastrowid)
@@ -126,7 +132,8 @@ def list_results(
         " stage_p50_ms, stage_p95_ms,"
         " total_cost_usd, judge_model, judge_bias_flag,"
         " sample_trace_id, created_at,"
-        " connection_score, claim_score"
+        " connection_score, claim_score,"
+        " total_runtime_ms"
         " FROM eval_results WHERE dataset_id = ?"
     )
     params: tuple = (dataset_id,)
@@ -147,7 +154,8 @@ def _row_from_id(conn: sqlite3.Connection, row_id: int) -> EvalResultRow:
         " stage_p50_ms, stage_p95_ms,"
         " total_cost_usd, judge_model, judge_bias_flag,"
         " sample_trace_id, created_at,"
-        " connection_score, claim_score"
+        " connection_score, claim_score,"
+        " total_runtime_ms"
         " FROM eval_results WHERE id = ?",
         (row_id,),
     ).fetchone()
@@ -181,4 +189,5 @@ def _row_to_model(row: sqlite3.Row) -> EvalResultRow:
         created_at=row["created_at"],
         connection_score=row["connection_score"],
         claim_score=row["claim_score"],
+        total_runtime_ms=row["total_runtime_ms"],
     )

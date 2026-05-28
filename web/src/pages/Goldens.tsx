@@ -1535,11 +1535,31 @@ function ResultPanel({ result }: { result: EvalResult }) {
                 {result.total_cost_usd.toFixed(4)}
               </td>
             </tr>
+            {result.total_runtime_ms != null && (
+              <tr>
+                <td className="py-1 text-slate-600">total runtime</td>
+                <td className="py-1 text-right font-mono">
+                  {formatRuntime(result.total_runtime_ms)}
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </CardContent>
     </Card>
   );
+}
+
+// Human-readable ms → "1.2s" / "1m 23s" / "12ms". Keeps the display
+// compact in a metrics table where every other row is a 3-decimal
+// score; full ``12345 ms`` would dominate the column.
+function formatRuntime(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  const seconds = ms / 1000;
+  if (seconds < 60) return `${seconds.toFixed(1)} s`;
+  const minutes = Math.floor(seconds / 60);
+  const remainingSeconds = Math.round(seconds - minutes * 60);
+  return `${minutes}m ${remainingSeconds}s`;
 }
 
 function parseCsv(s: string): string[] {
