@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { HelpCircle } from "lucide-react";
 import {
   api,
   type ChunkerEntry,
@@ -8,7 +9,6 @@ import {
   type VectorStoreEntry,
 } from "@/lib/api";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PageHeader } from "@/components/PageHeader";
 import { Term } from "@/components/Term";
@@ -32,12 +32,27 @@ function timeAgo(unixSeconds: number): string {
   return `${Math.round(mo / 12)}y ago`;
 }
 
+// Rough lower bound on the on-disk Qdrant footprint: just the float32
+// vector payload (chunks × dim × 4 bytes). Ignores chunk text, payload
+// metadata, and HNSW index overhead — actuals usually run 2–4× this —
+// but it ranks runs correctly, which is what an operator wants when
+// comparing embedder choices side-by-side.
+function OptionHelp({ children }: { children: ReactNode }) {
+  return (
+    <div className="mt-2 rounded border border-slate-100 bg-slate-50 p-2 text-xs leading-relaxed text-slate-600">
+      {children}
+    </div>
+  );
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}
+
 export function Ingest({ dataset, onIngestComplete }: Props) {
-  // Prefill with the dataset's corpus_path. For single-file datasets
-  // that lands the user on the exact PDF; for folder datasets they
-  // only have to append a file name. Either way beats a blank input
-  // when the goal is usually "re-ingest the thing already configured".
-  const [pdfPath, setPdfPath] = useState(dataset.corpus_path);
   const [embedders, setEmbedders] = useState<EmbedderEntry[]>([]);
   const [embedder, setEmbedder] = useState<string>("");
   const [chunkers, setChunkers] = useState<ChunkerEntry[]>([]);
@@ -48,6 +63,7 @@ export function Ingest({ dataset, onIngestComplete }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [showHelp, setShowHelp] = useState(false);
 
   const isCached = useMemo(() => {
     if (!chunker || !embedder || !vectorStore) return false;
@@ -102,20 +118,14 @@ export function Ingest({ dataset, onIngestComplete }: Props) {
         setIngestions([]);
       }
     })();
-    // Reset the prefilled path when the operator switches datasets in
-    // place (e.g. ?dataset=3 → ?dataset=4 via URL). Clobbering any
-    // in-progress edit is the right call — they just changed dataset,
-    // they don't want the previous dataset's path lingering.
-    setPdfPath(dataset.corpus_path);
-  }, [dataset.id, dataset.corpus_path]);
+  }, [dataset.id]);
 
   async function handleIngest() {
-    if (!pdfPath) return;
     setBusy(true);
     setError(null);
     setStatus(null);
     try {
-      const r = await api.ingest(dataset.id, pdfPath, {
+      const r = await api.ingest(dataset.id, dataset.corpus_path, {
         chunker: chunker || undefined,
         embedder: embedder || undefined,
         vector_store: vectorStore || undefined,
@@ -163,7 +173,7 @@ export function Ingest({ dataset, onIngestComplete }: Props) {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center justify-between">
-            <span>Ingest a PDF</span>
+            <span>Ingest dataset</span>
             {isCached && (
               <span
                 aria-label="cached"
@@ -175,7 +185,19 @@ export function Ingest({ dataset, onIngestComplete }: Props) {
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => setShowHelp((s) => !s)}
+              aria-expanded={showHelp}
+              aria-controls="ingest-option-help"
+              className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 underline-offset-2 hover:text-slate-700 hover:underline"
+            >
+              <HelpCircle aria-hidden className="h-3.5 w-3.5" />
+              {showHelp ? "Hide explanations" : "Show explanations"}
+            </button>
+          </div>
+          <div id="ingest-option-help" className="grid grid-cols-2 gap-3">
             <div>
               <label
                 htmlFor="chunker"
@@ -202,6 +224,29 @@ export function Ingest({ dataset, onIngestComplete }: Props) {
                   </option>
                 ))}
               </select>
+              {showHelp && (
+                <OptionHelp>
+                  How the PDF is sliced into passages.
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                    <li>
+                      <strong>structure</strong> — respects headings,
+                      paragraphs, and tables. Best for clean documents with
+                      real layout.
+                    </li>
+                    <li>
+                      <strong>fixed</strong> — splits by a hard token budget
+                      with overlap. Layout-blind but reliable.
+                    </li>
+                    <li>
+                      <strong>semantic</strong> — keeps semantically similar
+                      sentences together. Slower, stronger on prose.
+                    </li>
+                  </ul>
+                  Smaller <span className="font-mono">target_tokens</span>{" "}
+                  means more, smaller chunks → more precise hits, more rows
+                  in the store.
+                </OptionHelp>
+              )}
             </div>
             <div>
               <label
@@ -231,6 +276,32 @@ export function Ingest({ dataset, onIngestComplete }: Props) {
                   </option>
                 ))}
               </select>
+              {showHelp && (
+                <OptionHelp>
+                  Turns each chunk into a vector. Same chunks + same embedder
+                  = identical search behaviour.
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                    <li>
+                      <strong>bge</strong> — local, free, no API key. Lower
+                      quality than frontier models but fast and private.
+                    </li>
+                    <li>
+                      <strong>openai</strong> — cloud. Strong general
+                      quality; needs <span className="font-mono">
+                        OPENAI_API_KEY
+                      </span>{" "}
+                      and costs per call.
+                    </li>
+                    <li>
+                      <strong>cohere</strong> — cloud. Competitive on
+                      retrieval; needs{" "}
+                      <span className="font-mono">COHERE_API_KEY</span>.
+                    </li>
+                  </ul>
+                  Higher dimensions usually mean better recall, more disk,
+                  and slower queries.
+                </OptionHelp>
+              )}
             </div>
           </div>
           <div>
@@ -261,15 +332,36 @@ export function Ingest({ dataset, onIngestComplete }: Props) {
                 </option>
               ))}
             </select>
+            {showHelp && (
+              <OptionHelp>
+                Where the vectors live and get searched.
+                <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                  <li>
+                    <strong>local_qdrant</strong> — runs in this project's
+                    docker-compose. No network, no fee, tied to this machine.
+                  </li>
+                  <li>
+                    <strong>qdrant_cloud</strong> — managed Qdrant. Same
+                    query API, off-host. Needs{" "}
+                    <span className="font-mono">QDRANT_URL</span> +{" "}
+                    <span className="font-mono">QDRANT_API_KEY</span>.
+                  </li>
+                  <li>
+                    <strong>pinecone</strong> — fully managed, different
+                    SLA. Needs{" "}
+                    <span className="font-mono">PINECONE_API_KEY</span>.
+                  </li>
+                </ul>
+                The choice doesn't change retrieval quality, only where
+                vectors live and how queries get billed.
+              </OptionHelp>
+            )}
           </div>
-          <Input
-            placeholder="/absolute/path/to/file.pdf"
-            value={pdfPath}
-            onChange={(e) => setPdfPath(e.target.value)}
-            aria-label="pdf path"
-          />
-          <Button onClick={handleIngest} disabled={busy || !pdfPath}>
-            Ingest
+          <Button
+            onClick={handleIngest}
+            disabled={busy || !dataset.corpus_path}
+          >
+            Ingest dataset
           </Button>
           {status && <p className="text-sm text-emerald-700">{status}</p>}
           {error && <p className="text-sm text-red-600">{error}</p>}
@@ -288,8 +380,16 @@ export function Ingest({ dataset, onIngestComplete }: Props) {
               <div className="mb-1 flex gap-x-3 border-b border-slate-100 px-1 pb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
                 <span className="w-10">#</span>
                 <span className="min-w-0 flex-1">Collection</span>
-                <span className="min-w-0 flex-[2]">Pipeline</span>
+                <span className="min-w-0 flex-1">Chunker</span>
+                <span className="min-w-0 flex-1">Embedder</span>
+                <span className="w-28">Store</span>
                 <span className="w-20 text-right">Chunks</span>
+                <span
+                  className="w-16 text-right"
+                  title="Lower bound: chunks × embedder dimension × 4 bytes (float32 vector payload). Real disk use is typically 2–4× this once you include chunk text and HNSW index."
+                >
+                  Size~
+                </span>
                 <span className="w-14 text-right">Time</span>
                 <span className="w-20 text-right">Created</span>
               </div>
@@ -303,6 +403,12 @@ export function Ingest({ dataset, onIngestComplete }: Props) {
                     totalMs >= 1000
                       ? `${(totalMs / 1000).toFixed(1)}s`
                       : `${Math.round(totalMs)}ms`;
+                  const dim = embedders.find(
+                    (e) => e.id === r.embedder,
+                  )?.dimension;
+                  const sizeLabel = dim
+                    ? formatBytes(r.chunks_ingested * dim * 4)
+                    : "—";
                   return (
                     <li
                       key={r.id}
@@ -314,12 +420,33 @@ export function Ingest({ dataset, onIngestComplete }: Props) {
                       <span className="min-w-0 flex-1 truncate font-mono text-slate-600">
                         {r.collection}
                       </span>
-                      <span className="min-w-0 flex-[2] truncate">
-                        {r.parser} · {r.chunker} · {r.embedder} ·{" "}
+                      <span
+                        className="min-w-0 flex-1 truncate"
+                        title={r.chunker}
+                      >
+                        {r.chunker}
+                      </span>
+                      <span
+                        className="min-w-0 flex-1 truncate"
+                        title={r.embedder}
+                      >
+                        {r.embedder}
+                      </span>
+                      <span className="w-28 truncate" title={r.vector_store}>
                         {r.vector_store}
                       </span>
                       <span className="w-20 text-right">
                         {r.chunks_ingested} chunks
+                      </span>
+                      <span
+                        className="w-16 text-right"
+                        title={
+                          dim
+                            ? `${r.chunks_ingested} chunks × ${dim} dims × 4 bytes (float32 vectors only — index + text not counted)`
+                            : "Embedder dimension unknown — can't estimate"
+                        }
+                      >
+                        {sizeLabel}
                       </span>
                       <span className="w-14 text-right">{totalLabel}</span>
                       <span className="w-20 text-right">

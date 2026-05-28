@@ -28,7 +28,7 @@ describe("Ingest page", () => {
       }) as unknown as typeof fetch;
   }
 
-  it("renders chunker/embedder/vector_store selects and the PDF path input", async () => {
+  it("renders chunker/embedder/vector_store selects and an Ingest dataset button", async () => {
     mockFetch((url) => {
       if (url === "/api/embedders") return [];
       if (url === "/api/chunkers") return [];
@@ -40,8 +40,9 @@ describe("Ingest page", () => {
     expect(screen.getByLabelText(/^chunker$/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/^embedder$/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/^vector store$/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/pdf path/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^ingest$/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /ingest dataset/i }),
+    ).toBeInTheDocument();
   });
 
   it("posts to /datasets/:id/ingest with the selected chunker/embedder/vector_store and PDF path", async () => {
@@ -108,17 +109,14 @@ describe("Ingest page", () => {
     render(<Ingest dataset={dataset} />);
     await screen.findByRole("option", { name: /Local Qdrant/i });
 
-    fireEvent.change(screen.getByLabelText(/pdf path/i), {
-      target: { value: "/tmp/x.pdf" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /^ingest$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /ingest dataset/i }));
 
     await waitFor(() =>
       expect(calls.find((c) => c.url.endsWith("/ingest"))).toBeTruthy(),
     );
     const ingestCall = calls.find((c) => c.url.endsWith("/ingest"))!;
     const body = JSON.parse(ingestCall.init.body as string);
-    expect(body.path).toBe("/tmp/x.pdf");
+    expect(body.path).toBe("/p");
     expect(body.chunker).toBe('structure:{"target_tokens":512}');
     expect(body.embedder).toBe("bge:BAAI/bge-small-en-v1.5");
     expect(body.vector_store).toBe("local_qdrant");
