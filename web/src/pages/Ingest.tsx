@@ -18,6 +18,20 @@ type Props = {
   onIngestComplete?: (runs: IngestionRun[]) => void;
 };
 
+function timeAgo(unixSeconds: number): string {
+  const sec = Math.max(0, Math.round(Date.now() / 1000 - unixSeconds));
+  if (sec < 60) return `${sec}s ago`;
+  const min = Math.round(sec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.round(min / 60);
+  if (hr < 24) return `${hr}h ago`;
+  const day = Math.round(hr / 24);
+  if (day < 30) return `${day}d ago`;
+  const mo = Math.round(day / 30);
+  if (mo < 12) return `${mo}mo ago`;
+  return `${Math.round(mo / 12)}y ago`;
+}
+
 export function Ingest({ dataset, onIngestComplete }: Props) {
   // Prefill with the dataset's corpus_path. For single-file datasets
   // that lands the user on the exact PDF; for folder datasets they
@@ -270,25 +284,52 @@ export function Ingest({ dataset, onIngestComplete }: Props) {
           {ingestions.length === 0 ? (
             <p className="text-sm text-slate-500">No ingestions yet.</p>
           ) : (
-            <ul className="space-y-2" aria-label="ingestions">
-              {ingestions.map((r) => (
-                <li
-                  key={r.id}
-                  className="rounded border border-slate-100 p-2 text-xs"
-                >
-                  <div className="font-mono text-slate-600">{r.collection}</div>
-                  <div className="mt-1 text-slate-500">
-                    {r.parser} · {r.chunker} · {r.embedder} · {r.vector_store}
-                  </div>
-                  <div className="mt-1 text-slate-500">
-                    {r.chunks_ingested} chunks · parse{" "}
-                    {Math.round(r.timings.parse ?? 0)} ms · chunk{" "}
-                    {Math.round(r.timings.chunk ?? 0)} ms · embed{" "}
-                    {Math.round(r.timings.embed ?? 0)} ms
-                  </div>
-                </li>
-              ))}
-            </ul>
+            <div className="text-xs">
+              <div className="mb-1 flex gap-x-3 border-b border-slate-100 px-1 pb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                <span className="w-10">#</span>
+                <span className="min-w-0 flex-1">Collection</span>
+                <span className="min-w-0 flex-[2]">Pipeline</span>
+                <span className="w-20 text-right">Chunks</span>
+                <span className="w-14 text-right">Time</span>
+                <span className="w-20 text-right">Created</span>
+              </div>
+              <ul className="space-y-1" aria-label="ingestions">
+                {ingestions.map((r) => {
+                  const totalMs =
+                    (r.timings.parse ?? 0) +
+                    (r.timings.chunk ?? 0) +
+                    (r.timings.embed ?? 0);
+                  const totalLabel =
+                    totalMs >= 1000
+                      ? `${(totalMs / 1000).toFixed(1)}s`
+                      : `${Math.round(totalMs)}ms`;
+                  return (
+                    <li
+                      key={r.id}
+                      className="flex gap-x-3 px-1 text-slate-500"
+                    >
+                      <span className="w-10 font-mono text-slate-400">
+                        #{r.id}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate font-mono text-slate-600">
+                        {r.collection}
+                      </span>
+                      <span className="min-w-0 flex-[2] truncate">
+                        {r.parser} · {r.chunker} · {r.embedder} ·{" "}
+                        {r.vector_store}
+                      </span>
+                      <span className="w-20 text-right">
+                        {r.chunks_ingested} chunks
+                      </span>
+                      <span className="w-14 text-right">{totalLabel}</span>
+                      <span className="w-20 text-right">
+                        {timeAgo(r.created_at)}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
           )}
           <p className="mt-4 text-xs text-slate-500">
             <strong className="font-semibold text-slate-700">
