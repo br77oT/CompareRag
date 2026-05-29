@@ -32,6 +32,11 @@ data/*
 .env
 .env.local
 
+# Personal launch scripts — these hardcode local paths and are not
+# meant to be shared. Keep the convention but don't ship contents.
+startClaude.sh
+startRalph.sh
+
 # OS
 .DS_Store
 Thumbs.db
