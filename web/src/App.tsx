@@ -151,6 +151,15 @@ export function App() {
     readInitialDatasetId,
   );
   const [ingestions, setIngestions] = useState<IngestionRun[]>([]);
+  // Eval-result count for the currently-selected dataset, surfaced in
+  // the rail next to "Leaderboard" so new users see at a glance whether
+  // there's anything ranked yet. ``null`` = no dataset selected; ``0`` =
+  // dataset has no runs.
+  const [evalCount, setEvalCount] = useState<number | null>(null);
+  // Total goldens (QA + connections + claims) for the current dataset.
+  // Same null/0 semantics as evalCount — null means "no dataset"; 0 means
+  // "dataset has no goldens yet".
+  const [goldensCount, setGoldensCount] = useState<number | null>(null);
   const [lastTraceId, setLastTraceId] = useState<number | null>(null);
 
   const selectedDataset =
@@ -203,6 +212,8 @@ export function App() {
   useEffect(() => {
     if (selectedDatasetId === null) {
       setIngestions([]);
+      setEvalCount(null);
+      setGoldensCount(null);
       return;
     }
     void (async () => {
@@ -210,6 +221,26 @@ export function App() {
         setIngestions(await api.listIngestions(selectedDatasetId));
       } catch {
         setIngestions([]);
+      }
+    })();
+    void (async () => {
+      try {
+        const results = await api.listResults(selectedDatasetId);
+        setEvalCount(results.length);
+      } catch {
+        setEvalCount(0);
+      }
+    })();
+    void (async () => {
+      try {
+        const [qa, connections, claims] = await Promise.all([
+          api.listQaGoldens(selectedDatasetId),
+          api.listConnectionGoldens(selectedDatasetId),
+          api.listClaimGoldens(selectedDatasetId),
+        ]);
+        setGoldensCount(qa.length + connections.length + claims.length);
+      } catch {
+        setGoldensCount(0);
       }
     })();
   }, [selectedDatasetId]);
@@ -292,6 +323,10 @@ export function App() {
         selectedDataset={selectedDataset}
         traceEnabled={lastTraceId !== null}
         chatEnabled={selectedDataset !== null && hasDoneIngestion}
+        datasetCount={datasetsLoaded ? datasets.length : null}
+        ingestionCount={selectedDataset !== null ? ingestions.length : null}
+        goldensCount={goldensCount}
+        evalCount={evalCount}
         onNavigate={navigate}
         onClearDataset={handleClearDataset}
       />
@@ -328,6 +363,7 @@ export function App() {
               setLastTraceId(traceId);
               setView({ kind: "trace", traceId });
             }}
+            onGotoEval={() => setView({ kind: "eval" })}
           />
         )}
         {view.kind === "sweep" && selectedDataset && (
@@ -390,6 +426,10 @@ function Rail({
   selectedDataset,
   traceEnabled,
   chatEnabled,
+  datasetCount,
+  ingestionCount,
+  goldensCount,
+  evalCount,
   onNavigate,
   onClearDataset,
 }: {
@@ -397,6 +437,10 @@ function Rail({
   selectedDataset: Dataset | null;
   traceEnabled: boolean;
   chatEnabled: boolean;
+  datasetCount: number | null;
+  ingestionCount: number | null;
+  goldensCount: number | null;
+  evalCount: number | null;
   onNavigate: (k: ViewKind) => void;
   onClearDataset: () => void;
 }) {
@@ -437,6 +481,7 @@ function Rail({
             label="Datasets"
             icon={Database}
             active={current === "datasets"}
+            count={datasetCount}
             onClick={() => onNavigate("datasets")}
           />
           <div className="my-1 border-t border-slate-100" />
@@ -445,6 +490,7 @@ function Rail({
             icon={Upload}
             active={current === "ingest"}
             disabled={!datasetScopedEnabled}
+            count={datasetScopedEnabled ? ingestionCount : null}
             onClick={() => onNavigate("ingest")}
           />
           <RailItem
@@ -452,6 +498,7 @@ function Rail({
             icon={Star}
             active={current === "goldens"}
             disabled={!datasetScopedEnabled}
+            count={datasetScopedEnabled ? goldensCount : null}
             onClick={() => onNavigate("goldens")}
           />
           <RailItem
@@ -466,6 +513,7 @@ function Rail({
             icon={Trophy}
             active={current === "leaderboard"}
             disabled={!datasetScopedEnabled}
+            count={datasetScopedEnabled ? evalCount : null}
             onClick={() => onNavigate("leaderboard")}
           />
           <RailItem
@@ -512,12 +560,17 @@ function RailItem({
   onClick,
   label,
   icon: Icon,
+  count,
 }: {
   active: boolean;
   disabled?: boolean;
   onClick: () => void;
   label: string;
   icon: IconType;
+  /** Optional item count rendered in parens after the label.
+   *  ``null`` (not loaded / not applicable) hides it. ``0`` shows "(0)"
+   *  so new users see that the section is empty rather than missing. */
+  count?: number | null;
 }) {
   return (
     <button
@@ -542,6 +595,9 @@ function RailItem({
         className="shrink-0"
       />
       <span className="truncate">{label}</span>
+      {count !== null && count !== undefined && (
+        <span className="ml-auto text-xs text-slate-400">({count})</span>
+      )}
     </button>
   );
 }
