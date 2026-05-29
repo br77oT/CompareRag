@@ -23,6 +23,49 @@ type Props = {
 
 const PARSERS = [{ id: "docling", label: "Docling (default)" }];
 
+// Demo preset: hardcoded axis picks engineered to surface the largest
+// possible spread on the Leaderboard, so a viewer can immediately see
+// the tool ranks meaningfully different approaches. Each list is
+// filtered against ``available`` at apply-time — missing API keys or
+// uninstalled models silently fall back to whatever is available.
+//
+// Picks are paired for contrast on the axes that drive most variance:
+// chunker (small structure vs. layout-blind fixed), embedder (local
+// 384-d bge vs. cloud large), retriever (plain dense vs. hybrid +
+// rerank), generator (smallest local vs. strongest cloud).
+const DEMO_PRESET = {
+  parsers: ["docling"],
+  chunkers: [
+    'structure:{"target_tokens":256}',
+    'fixed:{"size":512,"overlap":64}',
+  ],
+  // Listed in rough order of expected quality. The applier picks the
+  // first-available bge + the first-available cloud entry to keep the
+  // sweep cell count modest (2 embedders × ... is plenty).
+  embedders: [
+    "bge:BAAI/bge-small-en-v1.5",
+    "openai:text-embedding-3-large",
+    "openai:text-embedding-3-small",
+    "cohere:embed-english-v3.0",
+  ],
+  vector_stores: ["local_qdrant"],
+  retrievers: ["dense", "hybrid_rerank"],
+  // Smallest local + strongest cloud, in priority order. The applier
+  // takes the first available of each family.
+  generators_small: [
+    "ollama:qwen2.5:1.5b",
+    "ollama:llama3.2:3b",
+    "ollama:qwen2.5:3b",
+    "ollama:qwen2.5:7b-instruct",
+  ],
+  generators_large: [
+    "anthropic:claude-sonnet-4-6",
+    "anthropic:claude-3-5-sonnet-20241022",
+    "openai:gpt-4o",
+    "anthropic:claude-3-5-haiku-20241022",
+  ],
+};
+
 // Slice 12: New Sweep page.
 //
 // The operator multi-selects axis values, clicks Plan, and gets back
@@ -130,6 +173,46 @@ export function Sweep({ dataset, onSweepCreated }: Props) {
   // as "use DEFAULT_JUDGE_ID".
   const judgeForApi: string | null = judge === "" ? null : judge;
 
+  function applyDemoPreset() {
+    setParsers([...DEMO_PRESET.parsers]);
+    setChunkers(
+      DEMO_PRESET.chunkers.filter((id) =>
+        chunkerOptions.some((o) => o.id === id && o.available),
+      ),
+    );
+    // Pick at most one bge and one cloud entry from the preset list.
+    const availableEmbedders = DEMO_PRESET.embedders.filter((id) =>
+      embedderOptions.some((o) => o.id === id && o.available),
+    );
+    const firstBge = availableEmbedders.find((id) => id.startsWith("bge:"));
+    const firstCloud = availableEmbedders.find(
+      (id) => !id.startsWith("bge:"),
+    );
+    setEmbedders(
+      [firstBge, firstCloud].filter((id): id is string => Boolean(id)),
+    );
+    setVectorStores(
+      DEMO_PRESET.vector_stores.filter((id) =>
+        vectorStoreOptions.some((o) => o.id === id && o.available),
+      ),
+    );
+    setRetrievers([...DEMO_PRESET.retrievers]);
+    const firstSmallGen = DEMO_PRESET.generators_small.find((id) =>
+      generatorOptions.some((o) => o.id === id && o.available),
+    );
+    const firstLargeGen = DEMO_PRESET.generators_large.find((id) =>
+      generatorOptions.some((o) => o.id === id && o.available),
+    );
+    setGenerators(
+      [firstSmallGen, firstLargeGen].filter((id): id is string => Boolean(id)),
+    );
+    // Clear any prior plan so the operator re-clicks Plan with the new
+    // selection. Otherwise the estimate panel below would still show
+    // the pre-preset numbers and look stale.
+    setPlan(null);
+    setError(null);
+  }
+
   async function handlePlan() {
     if (!planEnabled) return;
     setPlanning(true);
@@ -163,7 +246,7 @@ export function Sweep({ dataset, onSweepCreated }: Props) {
     <div className="space-y-6 p-6">
       <PageHeader
         title="Sweep"
-        description="Define a cross-product across the five RAG axes (parser × chunker × embedder × vector store × retriever × generator). The planner deduplicates ingestion and shows estimated runtime + cost before you commit."
+        description="Sweep runs one eval per combination across a cross-product of axes you pick (parser × chunker × embedder × vector store × retriever × generator), so you get a whole leaderboard's worth of rows from one click instead of running evals one at a time. The name comes from ML — Weights & Biases popularised “sweeps” for grid searches over hyperparameters — and from physics before that, where a “parameter sweep” means varying one knob across its range. Same idea, applied to RAG-pipeline axes."
         plainEnglish={
           <>
             A{" "}
@@ -289,9 +372,16 @@ export function Sweep({ dataset, onSweepCreated }: Props) {
                 sweep. Leave on Default to use the API default.
               </p>
             </fieldset>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <Button onClick={handlePlan} disabled={!planEnabled || planning}>
                 {planning ? "Planning…" : "Plan"}
+              </Button>
+              <Button
+                onClick={applyDemoPreset}
+                aria-label="load demo preset"
+                className="bg-white text-slate-700 border border-slate-300 hover:bg-slate-50"
+              >
+                Load demo preset
               </Button>
               {!planEnabled && (
                 <p className="text-xs text-slate-500">
@@ -299,6 +389,16 @@ export function Sweep({ dataset, onSweepCreated }: Props) {
                 </p>
               )}
             </div>
+            <p className="text-xs text-slate-500">
+              <strong className="font-semibold text-slate-700">
+                Demo preset:
+              </strong>{" "}
+              two chunkers (small structure-aware vs. layout-blind fixed),
+              one local + one cloud embedder, two retrievers (plain dense
+              vs. hybrid+rerank), one small + one large generator. Picked
+              to surface visible spread on the Leaderboard; unavailable
+              options are silently skipped.
+            </p>
           </div>
         </CardContent>
       </Card>
@@ -330,6 +430,19 @@ export function Sweep({ dataset, onSweepCreated }: Props) {
           </CardContent>
         </Card>
       )}
+
+      <p className="text-xs text-slate-500">
+        Why ingestions are listed: a different chunker, embedder, or vector
+        store produces different chunks indexed in a different vector space,
+        so each unique{" "}
+        <span className="font-mono">
+          (parser × chunker × embedder × vector store)
+        </span>{" "}
+        tuple has its own collection. Tuples you've already ingested are
+        tagged <span className="text-emerald-700">cached</span> and reused
+        as-is; new tuples have to be ingested first. Sweeping only over
+        retriever / generator / judge keeps every cell cached.
+      </p>
     </div>
   );
 }

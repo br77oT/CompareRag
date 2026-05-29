@@ -116,7 +116,7 @@ describe("Sweep page", () => {
     ).toBeInTheDocument();
     // Dataset name lives in the App rail now, not on this page.
     expect(
-      screen.getByText(/cross-product across the five RAG axes/i),
+      screen.getByText(/one eval per combination across a cross-product/i),
     ).toBeInTheDocument();
   });
 
