@@ -16,6 +16,7 @@ import {
 type Props = {
   dataset: Dataset;
   onViewTrace: (traceId: number) => void;
+  onGotoEval: () => void;
 };
 
 type SortDir = "asc" | "desc";
@@ -66,7 +67,7 @@ function loadWeights(datasetId: number): Weights {
 // the leftmost data column and is the default sort; weights live in
 // localStorage scoped to the dataset id, so an operator can tune one
 // dataset's headline without affecting the others.
-export function Leaderboard({ dataset, onViewTrace }: Props) {
+export function Leaderboard({ dataset, onViewTrace, onGotoEval }: Props) {
   const [results, setResults] = useState<EvalResult[] | null>(null);
   const [ingestions, setIngestions] = useState<IngestionRun[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -205,6 +206,11 @@ export function Leaderboard({ dataset, onViewTrace }: Props) {
       <PageHeader
         title="Leaderboard"
         description="Every eval result for this dataset, one row per approach. Sort any column, or tune the weight sliders to re-rank by your own quality / latency / cost trade-off. Click a row to see a sample trace."
+        actions={
+          <Button onClick={onGotoEval} aria-label="run a new eval">
+            Run a new eval →
+          </Button>
+        }
         plainEnglish={
           <>
             Each row is a different way of building the search-and-answer
@@ -237,11 +243,11 @@ export function Leaderboard({ dataset, onViewTrace }: Props) {
           <CardHeader>
             <CardTitle>Empty</CardTitle>
           </CardHeader>
-          <CardContent>
+          <CardContent className="space-y-3">
             <p className="text-sm text-slate-600">
-              No results yet — run an eval on the Goldens page to populate
-              this leaderboard.
+              No results yet — run an eval to populate this leaderboard.
             </p>
+            <Button onClick={onGotoEval}>Go to Eval →</Button>
           </CardContent>
         </Card>
       ) : (
@@ -251,6 +257,12 @@ export function Leaderboard({ dataset, onViewTrace }: Props) {
               <table className="w-full text-xs">
                 <thead className="bg-slate-50 text-slate-600">
                   <tr>
+                    <th
+                      scope="col"
+                      className="whitespace-nowrap px-2 py-2 text-right font-semibold text-slate-500"
+                    >
+                      #
+                    </th>
                     <Th
                       label="SCORE"
                       sortKey="score"
@@ -322,10 +334,11 @@ export function Leaderboard({ dataset, onViewTrace }: Props) {
                   </tr>
                 </thead>
                 <tbody>
-                  {sortedRows.map((r) => (
+                  {sortedRows.map((r, i) => (
                     <LeaderRow
                       key={r.id}
                       row={r}
+                      rank={i + 1}
                       stageNames={stageNames}
                       onClick={() =>
                         r.sample_trace_id !== null && onViewTrace(r.sample_trace_id)
@@ -405,26 +418,50 @@ function WeightsPanel({
   onChange: (key: MetricKey, value: number) => void;
   onReset: () => void;
 }) {
+  // ``<details>`` keeps the sliders in the DOM (a11y + tests find them
+  // by label) but hides them visually until the operator clicks the
+  // header. Default-collapsed because most users open the leaderboard
+  // to scan rows, not to retune scoring.
   return (
     <Card>
-      <CardHeader className="flex flex-row items-center justify-between space-y-0">
-        <CardTitle className="text-base">Weights</CardTitle>
-        <Button onClick={onReset} className="px-3 py-1 text-xs">
-          Reset weights
-        </Button>
-      </CardHeader>
-      <CardContent>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {METRIC_KEYS.map((k) => (
-            <WeightSlider
-              key={k}
-              metricKey={k}
-              label={WEIGHT_LABELS[k]}
-              value={weights[k]}
-              onChange={(v) => onChange(k, v)}
-            />
-          ))}
-        </div>
+      <CardContent className="p-0">
+        <details className="group">
+          <summary
+            aria-label="weights"
+            className="flex cursor-pointer list-none items-center justify-between p-4 hover:bg-slate-50"
+          >
+            <span className="flex items-center gap-2 text-base font-semibold">
+              <span
+                aria-hidden
+                className="text-slate-400 transition-transform group-open:rotate-90"
+              >
+                ▸
+              </span>
+              Weights
+            </span>
+            <span className="text-xs text-slate-500">
+              Tune to re-rank
+            </span>
+          </summary>
+          <div className="space-y-3 border-t border-slate-100 p-4">
+            <div className="flex justify-end">
+              <Button onClick={onReset} className="px-3 py-1 text-xs">
+                Reset weights
+              </Button>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {METRIC_KEYS.map((k) => (
+                <WeightSlider
+                  key={k}
+                  metricKey={k}
+                  label={WEIGHT_LABELS[k]}
+                  value={weights[k]}
+                  onChange={(v) => onChange(k, v)}
+                />
+              ))}
+            </div>
+          </div>
+        </details>
       </CardContent>
     </Card>
   );
@@ -467,10 +504,12 @@ function WeightSlider({
 
 function LeaderRow({
   row,
+  rank,
   stageNames,
   onClick,
 }: {
   row: Row;
+  rank: number;
   stageNames: string[];
   onClick: () => void;
 }) {
@@ -483,6 +522,12 @@ function LeaderRow({
         clickable ? "cursor-pointer hover:bg-slate-50" : ""
       }`}
     >
+      <td
+        className="px-2 py-1 text-right font-mono text-slate-400"
+        data-testid="col-rank"
+      >
+        {rank}
+      </td>
       <td className="px-2 py-1 text-right font-mono font-semibold" data-testid="col-score">
         {row.score.toFixed(3)}
       </td>

@@ -52,7 +52,13 @@ describe("Leaderboard", () => {
 
   it("renders an empty-state when there are no results", async () => {
     vi.spyOn(api, "listResults").mockResolvedValue([]);
-    render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);
+    render(
+      <Leaderboard
+        dataset={dataset}
+        onViewTrace={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     expect(
       await screen.findByText(/no results yet/i),
     ).toBeInTheDocument();
@@ -74,7 +80,13 @@ describe("Leaderboard", () => {
         faithfulness: 0.66,
       }),
     ]);
-    render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);
+    render(
+      <Leaderboard
+        dataset={dataset}
+        onViewTrace={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     const table = await screen.findByRole("table");
     const body = within(table).getAllByRole("row");
     // 1 header + 2 data rows
@@ -91,7 +103,13 @@ describe("Leaderboard", () => {
       makeResult({ id: 2, retriever: "hybrid", recall_at_k: 0.9 }),
       makeResult({ id: 3, retriever: "bm25", recall_at_k: 0.1 }),
     ]);
-    render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);
+    render(
+      <Leaderboard
+        dataset={dataset}
+        onViewTrace={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     const header = await screen.findByRole("columnheader", { name: /recall@5/i });
 
     function bodyRetrievers() {
@@ -114,7 +132,13 @@ describe("Leaderboard", () => {
       makeResult({ id: 2, retriever: "bm25" }),
       makeResult({ id: 3, retriever: "hybrid" }),
     ]);
-    render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);
+    render(
+      <Leaderboard
+        dataset={dataset}
+        onViewTrace={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     const header = await screen.findByRole("columnheader", { name: /^retriever$/i });
     fireEvent.click(within(header).getByRole("button"));
 
@@ -129,7 +153,13 @@ describe("Leaderboard", () => {
       makeResult({ id: 1, sample_trace_id: 42 }),
     ]);
     const onView = vi.fn();
-    render(<Leaderboard dataset={dataset} onViewTrace={onView} />);
+    render(
+      <Leaderboard
+        dataset={dataset}
+        onViewTrace={onView}
+        onGotoEval={() => {}}
+      />,
+    );
     const table = await screen.findByRole("table");
     const dataRow = within(table).getAllByRole("row")[1];
     fireEvent.click(dataRow);
@@ -141,7 +171,13 @@ describe("Leaderboard", () => {
       makeResult({ id: 1, sample_trace_id: null }),
     ]);
     const onView = vi.fn();
-    render(<Leaderboard dataset={dataset} onViewTrace={onView} />);
+    render(
+      <Leaderboard
+        dataset={dataset}
+        onViewTrace={onView}
+        onGotoEval={() => {}}
+      />,
+    );
     const table = await screen.findByRole("table");
     const dataRow = within(table).getAllByRole("row")[1];
     fireEvent.click(dataRow);
@@ -156,7 +192,13 @@ describe("Leaderboard", () => {
         stage_p95_ms: { embed_query: 13, dense_search: 28 },
       }),
     ]);
-    render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);
+    render(
+      <Leaderboard
+        dataset={dataset}
+        onViewTrace={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     await screen.findByRole("table");
     expect(
       screen.getByRole("columnheader", { name: /p50 embed_query/i }),
@@ -196,7 +238,13 @@ describe("Leaderboard", () => {
         created_at: 0,
       },
     ]);
-    render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);
+    render(
+      <Leaderboard
+        dataset={dataset}
+        onViewTrace={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     await screen.findByRole("table");
     expect(
       screen.getByRole("columnheader", { name: /p50 ingest/i }),
@@ -209,7 +257,13 @@ describe("Leaderboard", () => {
     vi.spyOn(api, "listResults").mockResolvedValue([
       makeResult({ id: 1, judge_bias_flag: true }),
     ]);
-    render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);
+    render(
+      <Leaderboard
+        dataset={dataset}
+        onViewTrace={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     expect(await screen.findByRole("table")).toBeInTheDocument();
     // The bias flag surfaces a marker on the row — exact glyph is
     // styling, but the row carries a "judge bias" aria-label so
@@ -220,12 +274,20 @@ describe("Leaderboard", () => {
   // Slice 11: composite SCORE column + tunable weights panel.
   it("renders SCORE as the leftmost data column", async () => {
     vi.spyOn(api, "listResults").mockResolvedValue([makeResult({ id: 1 })]);
-    render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);
+    render(
+      <Leaderboard
+        dataset={dataset}
+        onViewTrace={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     const table = await screen.findByRole("table");
     const headers = within(table).getAllByRole("columnheader");
-    // SCORE is column 0; first approach column ("parser") is column 1.
-    expect(headers[0]).toHaveTextContent(/score/i);
-    expect(headers[1]).toHaveTextContent(/parser/i);
+    // Column 0 is the rank ("#"); SCORE sits in column 1, then the
+    // approach columns starting at "parser".
+    expect(headers[0]).toHaveTextContent("#");
+    expect(headers[1]).toHaveTextContent(/score/i);
+    expect(headers[2]).toHaveTextContent(/parser/i);
   });
 
   it("re-ranks rows when a weight slider is moved", async () => {
@@ -253,7 +315,13 @@ describe("Leaderboard", () => {
         citation_accuracy: 0,
       }),
     ]);
-    render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);
+    render(
+      <Leaderboard
+        dataset={dataset}
+        onViewTrace={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     await screen.findByRole("table");
 
     function retrieverOrder() {
@@ -285,7 +353,13 @@ describe("Leaderboard", () => {
 
   it("Reset button restores default weights", async () => {
     vi.spyOn(api, "listResults").mockResolvedValue([makeResult({ id: 1 })]);
-    render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);
+    render(
+      <Leaderboard
+        dataset={dataset}
+        onViewTrace={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     await screen.findByRole("table");
 
     const recallSlider = screen.getByLabelText(/weight: recall@5/i) as HTMLInputElement;
@@ -297,7 +371,13 @@ describe("Leaderboard", () => {
 
   it("persists weights in localStorage per dataset", async () => {
     vi.spyOn(api, "listResults").mockResolvedValue([makeResult({ id: 1 })]);
-    const { unmount } = render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);
+    const { unmount } = render(
+      <Leaderboard
+        dataset={dataset}
+        onViewTrace={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     await screen.findByRole("table");
 
     const recallSlider = screen.getByLabelText(/weight: recall@5/i) as HTMLInputElement;
@@ -310,7 +390,13 @@ describe("Leaderboard", () => {
 
     unmount();
 
-    render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);
+    render(
+      <Leaderboard
+        dataset={dataset}
+        onViewTrace={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     await screen.findByRole("table");
     const recallSlider2 = screen.getByLabelText(/weight: recall@5/i) as HTMLInputElement;
     expect(recallSlider2.value).toBe("0.33");
@@ -321,7 +407,13 @@ describe("Leaderboard", () => {
       makeResult({ id: 1, connection_score: 0.65, claim_score: 0.42 }),
       makeResult({ id: 2, connection_score: null, claim_score: null }),
     ]);
-    render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);
+    render(
+      <Leaderboard
+        dataset={dataset}
+        onViewTrace={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     await screen.findByRole("table");
     expect(
       screen.getByRole("columnheader", { name: /^connection$/i }),
@@ -338,7 +430,13 @@ describe("Leaderboard", () => {
 
   it("weights are scoped per dataset (a second dataset starts with defaults)", async () => {
     vi.spyOn(api, "listResults").mockResolvedValue([makeResult({ id: 1 })]);
-    const { unmount } = render(<Leaderboard dataset={dataset} onViewTrace={() => {}} />);
+    const { unmount } = render(
+      <Leaderboard
+        dataset={dataset}
+        onViewTrace={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     await screen.findByRole("table");
     fireEvent.change(screen.getByLabelText(/weight: recall@5/i), {
       target: { value: "0.5" },
@@ -346,7 +444,13 @@ describe("Leaderboard", () => {
     unmount();
 
     const otherDataset = { ...dataset, id: 99 };
-    render(<Leaderboard dataset={otherDataset} onViewTrace={() => {}} />);
+    render(
+      <Leaderboard
+        dataset={otherDataset}
+        onViewTrace={() => {}}
+        onGotoEval={() => {}}
+      />,
+    );
     await screen.findByRole("table");
     const recallSlider = screen.getByLabelText(/weight: recall@5/i) as HTMLInputElement;
     // Other dataset still on defaults.
